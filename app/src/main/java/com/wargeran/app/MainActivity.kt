@@ -94,9 +94,6 @@ import com.google.mlkit.nl.translate.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.arabic.ArabicTextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -387,26 +384,84 @@ class Translator(private val apiKey: String) {
    ================================================================== */
 
 object Ocr {
-    private val recognizer by lazy {
-        TextRecognition.getClient(ArabicTextRecognizerOptions.Builder().build())
+    private const val PROMPT =
+        "Extract ALL the text visible in this image exactly as written, preserving line breaks " +
+        "and the original language and script (Kurdish Sorani, Arabic, English, etc). " +
+        "Reply ONLY with the extracted text, no notes. If there is no text, reply with exactly: NO_TEXT"
+
+    private fun toJpeg(bmp: Bitmap): ByteArray {
+        val maxSide = 1600
+        val scale = minOf(1f, maxSide.toFloat() / maxOf(bmp.width, bmp.height))
+        val b = if (scale < 1f)
+            Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        else bmp
+        val out = java.io.ByteArrayOutputStream()
+        b.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        return out.toByteArray()
     }
 
-    suspend fun fromBitmap(bmp: Bitmap): String = suspendCoroutine { cont ->
-        recognizer.process(InputImage.fromBitmap(bmp, 0))
-            .addOnSuccessListener { cont.resume(it.text) }
-            .addOnFailureListener { cont.resumeWithException(it) }
-    }
+    private suspend fun call(jpeg: ByteArray): String = withContext(Dispatchers.IO) {
+        val key = BuildConfig.GEMINI_API_KEY
+        if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە")
+        val b64 = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
+        val body = JSONObject().put(
+            "contents", JSONArray().put(
+                JSONObject().put(
+                    "parts", JSONArray()
+                        .put(JSONObject().put("inline_data",
+                            JSONObject().put("mime_type", "image/jpeg").put("data", b64)))
+                        .put(JSONObject().put("text", PROMPT))
+                )
+            )
+        ).toString()
 
-    suspend fun fromUri(ctx: Context, uri: Uri): String = withContext(Dispatchers.IO) {
-        suspendCoroutine { cont ->
-            runCatching { InputImage.fromFilePath(ctx, uri) }
-                .onFailure { cont.resumeWithException(it); return@suspendCoroutine }
-                .onSuccess { image ->
-                    recognizer.process(image)
-                        .addOnSuccessListener { cont.resume(it.text) }
-                        .addOnFailureListener { cont.resumeWithException(it) }
-                }
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$key")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 30_000
+            readTimeout = 90_000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
+        try {
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val resp = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw IllegalStateException("API $code: ${resp.take(160)}")
+            val text = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
+                .getJSONObject("content").getJSONArray("parts")
+                .getJSONObject(0).getString("text").trim()
+            if (text == "NO_TEXT") "" else text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun fromBitmap(bmp: Bitmap): String {
+        val jpeg = withContext(Dispatchers.Default) { toJpeg(bmp) }
+        return call(jpeg)
+    }
+
+    suspend fun fromUri(ctx: Context, uri: Uri): String {
+        val bmp = withContext(Dispatchers.IO) {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+            }
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            ctx.contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, opts)
+            }
+        } ?: throw IllegalStateException("نەتوانرا وێنەکە بخوێنرێتەوە")
+        return fromBitmap(bmp)
     }
 }
 
