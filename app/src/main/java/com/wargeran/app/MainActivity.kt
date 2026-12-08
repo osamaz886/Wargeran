@@ -109,6 +109,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 
+// Gemini model used for translation + OCR. Change here if Google retires it.
+const val GEMINI_MODEL = "gemini-3.8-flash"
+
 /* ==================================================================
    MODELS
    ================================================================== */
@@ -344,7 +347,7 @@ class Translator(private val apiKey: String) {
                     JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
                 )).toString()
 
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$key")
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent?key=$key")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -423,7 +426,7 @@ object Ocr {
             )
         ).toString()
 
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$key")
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent?key=$key")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
