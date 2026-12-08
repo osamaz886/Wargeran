@@ -46,7 +46,6 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
 
-    implementation("com.google.mlkit:text-recognition-arabic:16.0.1")
     implementation("com.google.mlkit:translate:17.0.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
