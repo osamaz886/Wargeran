@@ -13,13 +13,26 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
@@ -29,6 +42,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -57,6 +71,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -79,6 +94,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -127,8 +143,9 @@ data class Lang(
 object Langs {
     val auto = Lang("auto", "خۆکار دەستنیشان بکە", "Auto Detect", "🌐")
     val pinned = listOf(
-        Lang("ckb", "کوردی سۆرانی", "کوردی", "🇮🇶", true),
-        Lang("kmr", "کوردی بادینی", "Kurmancî", "🇮🇶", true)
+        Lang("ckb", "کوردی سۆرانی", "سۆرانی", "🇮🇶", true),
+        Lang("kmr", "کوردی بادینی", "بادینی • بە پیتی کوردی", "🇮🇶", true),
+        Lang("kmrl", "کورمانجی (لاتین)", "Kurmancî • Latin", "☀️", true)
     )
     val all: List<Lang> = pinned + listOf(
         Lang("ar", "عەرەبی", "العربية", "🇸🇦"),
@@ -323,8 +340,9 @@ class Translator(private val apiKey: String) {
 
     private fun name(code: String): String = when (code) {
         "auto" -> "the auto-detected source language"
-        "ckb" -> "Kurdish Sorani (کوردی سۆرانی)"
-        "kmr" -> "Kurdish Kurmanji / Badini (کوردی کورمانجی)"
+        "ckb" -> "Kurdish Sorani (کوردی سۆرانی), written in the Arabic-based Kurdish script"
+        "kmr" -> "Kurdish Badini / Kurmanji as spoken in Duhok, Zakho and Amedi (کوردی بادینی), written in the Arabic-based Kurdish script (NOT Latin letters)"
+        "kmrl" -> "Kurdish Kurmanji / Badini written in the Latin Hawar alphabet (Kurmancî)"
         "ar" -> "Arabic"; "en" -> "English"; "tr" -> "Turkish"; "fa" -> "Persian"
         "de" -> "German"; "fr" -> "French"; "es" -> "Spanish"; "ru" -> "Russian"
         "zh" -> "Chinese"; "hi" -> "Hindi"; "ur" -> "Urdu"
@@ -339,6 +357,7 @@ class Translator(private val apiKey: String) {
                 append("You are a professional translator, expert in Kurdish dialects. ")
                 append("Translate from ${name(src)} to ${name(tgt)}. ")
                 append("Preserve meaning, tone, names and paragraph breaks. ")
+                append("When Kurdish is involved, use the exact dialect and script named and never mix dialects. ")
                 append("Reply ONLY with the translation, no notes.\n---\n")
                 append(text)
             }
@@ -395,8 +414,7 @@ object Ocr {
         "and the original language and script (Kurdish Sorani, Arabic, English, etc). " +
         "Reply ONLY with the extracted text, no notes. If there is no text, reply with exactly: NO_TEXT"
 
-    private fun toJpeg(bmp: Bitmap): ByteArray {
-        val maxSide = 1600
+    private fun toJpeg(bmp: Bitmap, maxSide: Int = 1280, quality: Int = 80): ByteArray {
         val scale = minOf(1f, maxSide.toFloat() / maxOf(bmp.width, bmp.height))
         val b = if (scale < 1f)
             Bitmap.createScaledBitmap(
@@ -407,7 +425,7 @@ object Ocr {
             )
         else bmp
         val out = java.io.ByteArrayOutputStream()
-        b.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        b.compress(Bitmap.CompressFormat.JPEG, quality, out)
         return out.toByteArray()
     }
 
@@ -461,7 +479,7 @@ object Ocr {
                 android.graphics.BitmapFactory.decodeStream(it, null, bounds)
             }
             var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
             val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
             ctx.contentResolver.openInputStream(uri)?.use {
                 android.graphics.BitmapFactory.decodeStream(it, null, opts)
@@ -475,22 +493,42 @@ object Ocr {
    SPEAKER (TTS) + VOICE INPUT (STT)
    ================================================================== */
 
-class Speaker(context: Context) {
+class Speaker(context: Context, private val onEnd: (String) -> Unit = {}) {
     private var tts: TextToSpeech? = null
     private var ready = false
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     init {
-        tts = TextToSpeech(context) { ready = it == TextToSpeech.SUCCESS }
+        tts = TextToSpeech(context) { status ->
+            ready = status == TextToSpeech.SUCCESS
+            if (ready) {
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) { finish(utteranceId) }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { finish(utteranceId) }
+                    override fun onError(utteranceId: String?, errorCode: Int) { finish(utteranceId) }
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) { finish(utteranceId) }
+                })
+            }
+        }
     }
 
-    fun speak(text: String, code: String) {
-        if (!ready || text.isBlank()) return
+    private fun finish(id: String?) {
+        if (id != null) main.post { onEnd(id) }
+    }
+
+    /** Returns false when speech could not be started. */
+    fun speak(text: String, code: String, id: String): Boolean {
+        if (!ready || text.isBlank()) return false
         val locale = when (code) {
             "ckb", "kmr", "auto" -> Locale("ar", "IQ")
+            "kmrl" -> Locale("tr", "TR")
             else -> Locale.forLanguageTag(code)
         }
         tts?.language = locale
-        tts?.speak(text.take(3500), TextToSpeech.QUEUE_FLUSH, null, "wargeran_speech")
+        val r = tts?.speak(text.take(3500), TextToSpeech.QUEUE_FLUSH, null, id)
+        return r == TextToSpeech.SUCCESS
     }
 
     fun stop() { tts?.stop() }
@@ -547,6 +585,7 @@ class VoiceInput(
 
         val langTag = when (langCode) {
             "ckb", "kmr", "auto" -> "ar-IQ"
+            "kmrl" -> "tr-TR"
             else -> langCode
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -571,16 +610,22 @@ class VoiceInput(
 data class ChatMsg(
     val id: Long = System.nanoTime(),
     val text: String,
-    val mine: Boolean,
+    val mine: Boolean = true,
     val translated: String = "",
-    val busy: Boolean = false
+    val busy: Boolean = false,
+    val src: String = "",
+    val tgt: String = ""
 )
 
 class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
 
     private val store = Store(app)
     private val translator = Translator(BuildConfig.GEMINI_API_KEY)
-    val speaker = Speaker(app)
+
+    var speakingKey by mutableStateOf<String?>(null)
+    private var currentUid = ""
+    private var uidCounter = 0L
+    val speaker = Speaker(app) { uid -> if (uid == currentUid) speakingKey = null }
 
     private var voice: VoiceInput? = null
 
@@ -603,6 +648,8 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
     var chat by mutableStateOf(listOf<ChatMsg>())
     var chatA by mutableStateOf(Langs.pinned.first())
     var chatB by mutableStateOf(Langs.all.first { it.code == "en" })
+    var chatFlipped by mutableStateOf(false)
+    var scanning by mutableStateOf(false)
 
     fun refresh() {
         history = store.history()
@@ -723,8 +770,58 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         voice?.start(srcLang?.code ?: "ar")
     }
 
-    fun speakSource() = speaker.speak(sourceText, srcLang?.code ?: "ar")
-    fun speakTarget() = speaker.speak(translatedText, tgtLang.code)
+    fun toggleSpeak(key: String, text: String, code: String) {
+        if (speakingKey == key) { stopSpeaking(); return }
+        val uid = "u" + (++uidCounter)
+        currentUid = uid
+        speakingKey = key
+        if (!speaker.speak(text, code, uid)) {
+            speakingKey = null
+            error = "دەنگدانەوە بۆ ئەم زمانە بەردەست نییە"
+        }
+    }
+
+    fun stopSpeaking() {
+        currentUid = ""
+        speakingKey = null
+        speaker.stop()
+    }
+
+    fun speakSource() = toggleSpeak("src", sourceText, srcLang?.code ?: "ar")
+    fun speakTarget() = toggleSpeak("tgt", translatedText, tgtLang.code)
+
+    /** Camera / gallery: read the text, then translate straight away. */
+    private suspend fun afterScan(text: String) {
+        val t = text.trim()
+        if (t.isBlank()) { error = "هیچ دەقێک نەبینرا"; return }
+        sourceText = t.take(5000)
+        translatedText = ""
+        lastId = null
+        scanning = false
+        translate()
+    }
+
+    fun scanBitmap(bmp: Bitmap) = viewModelScope.launch(Dispatchers.Main) {
+        scanning = true; error = null
+        try {
+            afterScan(Ocr.fromBitmap(bmp))
+        } catch (e: Exception) {
+            error = "خوێندنەوەی وێنە سەرنەکەوت: ${e.message}"
+        } finally {
+            scanning = false
+        }
+    }
+
+    fun scanUri(uri: Uri) = viewModelScope.launch(Dispatchers.Main) {
+        scanning = true; error = null
+        try {
+            afterScan(Ocr.fromUri(getApplication(), uri))
+        } catch (e: Exception) {
+            error = "خوێندنەوەی وێنە سەرنەکەوت: ${e.message}"
+        } finally {
+            scanning = false
+        }
+    }
 
     fun ocrBitmap(bmp: Bitmap) = viewModelScope.launch(Dispatchers.Main) {
         try {
@@ -756,13 +853,18 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         }
     }
 
-    fun sendChat(text: String, mine: Boolean) {
-        if (text.isBlank()) return
-        val msg = ChatMsg(text = text, mine = mine, busy = true)
+    /** Sends one message: it is translated at once from chatA into chatB. */
+    fun sendChat(text: String) {
+        val t = text.trim()
+        if (t.isBlank()) return
+        val msg = ChatMsg(text = t, mine = !chatFlipped, busy = true, src = chatA.code, tgt = chatB.code)
         chat = chat + msg
+        translateChat(msg.id, t, chatA.code, chatB.code)
+    }
+
+    private fun translateChat(id: Long, text: String, src: String, tgt: String) {
+        chat = chat.map { if (it.id == id) it.copy(busy = true, translated = "", tgt = tgt) else it }
         viewModelScope.launch {
-            val src = if (mine) chatA.code else chatB.code
-            val tgt = if (mine) chatB.code else chatA.code
             val result = runCatching {
                 val sb = StringBuilder()
                 val parts = TextChunker.chunk(text)
@@ -772,8 +874,22 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
                 }
                 sb.toString().trim()
             }.getOrElse { "⚠️ ${it.message}" }
-            chat = chat.map { if (it.id == msg.id) it.copy(translated = result, busy = false) else it }
+            chat = chat.map { if (it.id == id) it.copy(translated = result, busy = false) else it }
         }
+    }
+
+    /** Changing the target language re-translates the last message into it. */
+    fun setChatTarget(l: Lang) {
+        chatB = l
+        val last = chat.lastOrNull() ?: return
+        translateChat(last.id, last.text, last.src, l.code)
+    }
+
+    fun swapChat() {
+        val a = chatA
+        chatA = chatB
+        chatB = a
+        chatFlipped = !chatFlipped
     }
 
     fun addPhrase(cat: String, orig: String, trans: String) {
@@ -800,20 +916,43 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
 private val LightColors = lightColorScheme(
     primary = Color(0xFF00695C),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFB2DFDB),
+    primaryContainer = Color(0xFFCDEEE9),
+    onPrimaryContainer = Color(0xFF00201C),
     secondary = Color(0xFFF9A825),
-    background = Color(0xFFF8F6F2),
-    surface = Color(0xFFFDFBF7)
+    secondaryContainer = Color(0xFFFFEFC7),
+    background = Color(0xFFF2F6F5),
+    surface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFFDDE8E6),
+    onSurfaceVariant = Color(0xFF3F4947),
+    outlineVariant = Color(0xFFBFC9C6),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFF7FAF9),
+    surfaceContainerHigh = Color(0xFFEEF3F2),
+    surfaceContainerHighest = Color(0xFFE6EDEB)
 )
 
 private val DarkColors = darkColorScheme(
     primary = Color(0xFF80CBC4),
     onPrimary = Color(0xFF00332E),
     primaryContainer = Color(0xFF004F48),
+    onPrimaryContainer = Color(0xFFCDEEE9),
     secondary = Color(0xFFFFD54F),
-    background = Color(0xFF141218),
-    surface = Color(0xFF1C1B1F)
+    secondaryContainer = Color(0xFF4A3B00),
+    background = Color(0xFF0F1514),
+    surface = Color(0xFF151B1A),
+    surfaceVariant = Color(0xFF3B4947),
+    onSurfaceVariant = Color(0xFFBFC9C6),
+    outlineVariant = Color(0xFF3B4947),
+    surfaceContainerLowest = Color(0xFF0B1010),
+    surfaceContainerLow = Color(0xFF1B2220),
+    surfaceContainer = Color(0xFF202826),
+    surfaceContainerHigh = Color(0xFF262E2C),
+    surfaceContainerHighest = Color(0xFF2C3533)
 )
+
+private val BrandBrush = Brush.horizontalGradient(listOf(Color(0xFF00695C), Color(0xFF2BB5A5)))
+private val TelegramBlue = Color(0xFF229ED9)
 
 @Composable
 fun WargeranTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
@@ -892,23 +1031,41 @@ fun WargeranRoot() {
     val vm: MainViewModel = viewModel()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     var screen by remember { mutableStateOf(Scr.Home) }
+    var showTelegram by remember { mutableStateOf(false) }
+
+    if (showTelegram) TelegramDialog { showTelegram = false }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet {
                 Column(Modifier.padding(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 20.dp)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(BrandBrush)
+                            .padding(20.dp)
                     ) {
-                        DynIcon("ic_3d_translate", Icons.Filled.Translate, 44.dp, "logo")
-                        Spacer(Modifier.width(12.dp))
-                        Text("وەرگێران", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_launcher_flag),
+                                contentDescription = "logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(56.dp).clip(CircleShape)
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column {
+                                Text("وەرگێران", fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                                    color = Color.White)
+                                Text("سۆرانی • بادینی • ئینگلیزی …", fontSize = 12.sp,
+                                    color = Color.White.copy(alpha = 0.85f))
+                            }
+                        }
                     }
-                    HorizontalDivider()
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(14.dp))
                     Scr.entries.forEach { s ->
                         NavigationDrawerItem(
                             icon = { DynIcon(s.asset, s.icon, 24.dp, s.title) },
@@ -921,6 +1078,23 @@ fun WargeranRoot() {
                             modifier = Modifier.padding(vertical = 2.dp)
                         )
                     }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    NavigationDrawerItem(
+                        icon = { Icon(Icons.AutoMirrored.Filled.Send, "telegram", tint = TelegramBlue) },
+                        label = {
+                            Column {
+                                Text("تیلیگرام")
+                                Text("٢ پرۆفایل", fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        },
+                        selected = false,
+                        onClick = {
+                            showTelegram = true
+                            scope.launch { drawerState.close() }
+                        },
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
                 }
             }
         }
@@ -942,6 +1116,11 @@ fun WargeranRoot() {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "back",
                                     Modifier.clickable { screen = Scr.Home })
                             }
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showTelegram = true }) {
+                            Icon(Icons.AutoMirrored.Filled.Send, "telegram", tint = TelegramBlue)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -975,6 +1154,7 @@ fun HomeScreen(vm: MainViewModel) {
     var showSrcPicker by remember { mutableStateOf(false) }
     var showTgtPicker by remember { mutableStateOf(false) }
     var reader by remember { mutableStateOf(false) }
+    var showCamera by remember { mutableStateOf(false) }
 
     val audioPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -982,13 +1162,17 @@ fun HomeScreen(vm: MainViewModel) {
         if (granted) vm.listen() else Toast.makeText(ctx, "مۆڵەتی مایک پێویستە", Toast.LENGTH_SHORT).show()
     }
 
-    val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicturePreview()
-    ) { bmp -> bmp?.let { vm.ocrBitmap(it) } }
+    val cameraPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) showCamera = true
+        else Toast.makeText(ctx, "مۆڵەتی کامێرا پێویستە", Toast.LENGTH_SHORT).show()
+    }
 
+    // System photo picker: opens straight onto the user's photos, no permission needed.
     val galleryLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri -> uri?.let { vm.ocrUri(it) } }
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> uri?.let { vm.scanUri(it) } }
 
     val docLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -999,6 +1183,14 @@ fun HomeScreen(vm: MainViewModel) {
         return
     }
 
+    if (showCamera) {
+        CameraScanScreen(
+            onCaptured = { bmp -> showCamera = false; vm.scanBitmap(bmp) },
+            onClose = { showCamera = false }
+        )
+        return
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1006,24 +1198,31 @@ fun HomeScreen(vm: MainViewModel) {
     ) {
         /* ---------- Language switcher ---------- */
         item {
-            ElevatedCard(shape = RoundedCornerShape(20.dp)) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(BrandBrush)
+            ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(8.dp),
+                    Modifier.fillMaxWidth().padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LangButton(vm.srcLang, vm.srcLang == null, { showSrcPicker = true }, Modifier.weight(1f))
+                    LangButton(vm.srcLang, vm.srcLang == null, { showSrcPicker = true },
+                        Modifier.weight(1f), Color.White)
                     var rotation by remember { mutableFloatStateOf(0f) }
                     IconButton(
                         onClick = { rotation += 180f; vm.swap() },
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .background(Color.White.copy(alpha = 0.22f))
                             .graphicsLayer { rotationZ = rotation }
                     ) {
-                        DynIcon("ic_3d_swap", Icons.Filled.SwapHoriz, 24.dp, "swap")
+                        Icon(Icons.Filled.SwapHoriz, "swap", Modifier.size(26.dp), tint = Color.White)
                     }
-                    LangButton(vm.tgtLang, false, { showTgtPicker = true }, Modifier.weight(1f))
+                    LangButton(vm.tgtLang, false, { showTgtPicker = true },
+                        Modifier.weight(1f), Color.White)
                 }
             }
         }
@@ -1042,7 +1241,11 @@ fun HomeScreen(vm: MainViewModel) {
                             .fillMaxWidth()
                             .heightIn(min = 140.dp, max = 320.dp)
                             .verticalScroll(rememberScrollState()),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        ),
                         maxLines = Int.MAX_VALUE,
                         textStyle = LocalTextStyle.current.copy(fontSize = 17.sp, lineHeight = 26.sp)
                     )
@@ -1061,7 +1264,11 @@ fun HomeScreen(vm: MainViewModel) {
                             if (t.isNotBlank()) vm.setSource(t)
                         }) { Icon(Icons.Filled.ContentPaste, "paste", Modifier.size(20.dp)) }
                         IconButton(onClick = { vm.speakSource() }) {
-                            DynIcon("ic_3d_mic", Icons.AutoMirrored.Filled.VolumeUp, 22.dp, "listen")
+                            if (vm.speakingKey == "src") {
+                                Icon(Icons.Filled.Stop, "stop", tint = MaterialTheme.colorScheme.error)
+                            } else {
+                                DynIcon("ic_3d_mic", Icons.AutoMirrored.Filled.VolumeUp, 22.dp, "listen")
+                            }
                         }
                         AnimatedVisibility(vm.sourceText.isNotBlank()) {
                             IconButton(onClick = {
@@ -1076,17 +1283,23 @@ fun HomeScreen(vm: MainViewModel) {
         /* ---------- Quick actions ---------- */
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                QuickAction(Modifier.weight(1f), "ic_3d_mic", Icons.Filled.Mic, "دەنگ") {
+                QuickAction(Modifier.weight(1f), "ic_3d_mic", Icons.Filled.Mic, "دەنگ", accent = Color(0xFF00897B)) {
                     if (vm.isListening) vm.listen()
                     else audioPermission.launch(android.Manifest.permission.RECORD_AUDIO)
                 }
-                QuickAction(Modifier.weight(1f), "ic_3d_camera", Icons.Filled.PhotoCamera, "کامێرا") {
-                    cameraLauncher.launch(null)
+                QuickAction(Modifier.weight(1f), "ic_3d_camera", Icons.Filled.PhotoCamera, "کامێرا", accent = Color(0xFFF57C00)) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        ctx, android.Manifest.permission.CAMERA
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (granted) showCamera = true
+                    else cameraPermission.launch(android.Manifest.permission.CAMERA)
                 }
-                QuickAction(Modifier.weight(1f), "ic_3d_translate", Icons.Filled.Forum, "گەلەری") {
-                    galleryLauncher.launch("image/*")
+                QuickAction(Modifier.weight(1f), "ic_3d_translate", Icons.Filled.PhotoLibrary, "گەلەری", accent = Color(0xFF5E35B1)) {
+                    galleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
                 }
-                QuickAction(Modifier.weight(1f), "ic_3d_book", Icons.Filled.UploadFile, "دۆکیومێنت") {
+                QuickAction(Modifier.weight(1f), "ic_3d_book", Icons.Filled.UploadFile, "دۆکیومێنت", accent = Color(0xFF1E88E5)) {
                     docLauncher.launch("text/*")
                 }
             }
@@ -1097,8 +1310,27 @@ fun HomeScreen(vm: MainViewModel) {
             Button(
                 onClick = { vm.translate() },
                 enabled = vm.sourceText.isNotBlank() && !vm.isLoading,
-                modifier = Modifier.fillMaxWidth().height(54.dp),
-                shape = RoundedCornerShape(16.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        if (vm.sourceText.isNotBlank()) BrandBrush
+                        else Brush.horizontalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        )
+                    ),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = Color.White,
+                    disabledContainerColor = Color.Transparent,
+                    disabledContentColor = if (vm.isLoading) Color.White
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             ) {
                 if (vm.isLoading) {
                     CircularProgressIndicator(
@@ -1113,6 +1345,15 @@ fun HomeScreen(vm: MainViewModel) {
                     Text("${(vm.progress * 100).toInt()}%", fontSize = 13.sp)
                 }
             }
+            if (vm.scanning) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("دەقەکە دەخوێنرێتەوە…", fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+            }
             vm.error?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
@@ -1121,7 +1362,12 @@ fun HomeScreen(vm: MainViewModel) {
 
         /* ---------- Output card ---------- */
         item {
-            ElevatedCard(shape = RoundedCornerShape(20.dp)) {
+            ElevatedCard(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                )
+            ) {
                 Column(Modifier.padding(14.dp).animateContentSize()) {
                     when {
                         vm.isLoading && vm.translatedText.isBlank() ->
@@ -1170,9 +1416,13 @@ fun HomeScreen(vm: MainViewModel) {
 
                         IconButton(
                             onClick = { vm.speakTarget() },
-                            enabled = vm.translatedText.isNotBlank()
+                            enabled = vm.translatedText.isNotBlank() || vm.speakingKey == "tgt"
                         ) {
-                            DynIcon("ic_3d_mic", Icons.AutoMirrored.Filled.VolumeUp, 22.dp, "listen")
+                            if (vm.speakingKey == "tgt") {
+                                Icon(Icons.Filled.Stop, "stop", tint = MaterialTheme.colorScheme.error)
+                            } else {
+                                DynIcon("ic_3d_mic", Icons.AutoMirrored.Filled.VolumeUp, 22.dp, "listen")
+                            }
                         }
 
                         Spacer(Modifier.weight(1f))
@@ -1219,19 +1469,29 @@ fun HomeScreen(vm: MainViewModel) {
    ================================================================== */
 
 @Composable
-fun LangButton(lang: Lang?, auto: Boolean, onClick: () -> Unit, modifier: Modifier) {
+fun LangButton(
+    lang: Lang?, auto: Boolean, onClick: () -> Unit, modifier: Modifier,
+    contentColor: Color = Color.Unspecified
+) {
+    val c = if (contentColor == Color.Unspecified) MaterialTheme.colorScheme.onSurface else contentColor
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(8.dp)
     ) {
-        DynIcon("ic_3d_globe", Icons.Filled.Public, 30.dp, "language")
-        Spacer(Modifier.height(4.dp))
+        Box(
+            Modifier.size(46.dp).clip(CircleShape).background(c.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(if (auto) "🌐" else (lang?.flag ?: ""), fontSize = 22.sp)
+        }
+        Spacer(Modifier.height(6.dp))
         Text(
-            if (auto) "🌐 خۆکار" else "${lang?.flag ?: ""} ${lang?.name ?: ""}",
-            maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp
+            if (auto) "خۆکار" else (lang?.name ?: ""),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c
         )
     }
 }
@@ -1239,16 +1499,21 @@ fun LangButton(lang: Lang?, auto: Boolean, onClick: () -> Unit, modifier: Modifi
 @Composable
 fun QuickAction(
     modifier: Modifier, asset: String, fallback: ImageVector,
-    label: String, onClick: () -> Unit
+    label: String, accent: Color = Color(0xFF00897B), onClick: () -> Unit
 ) {
-    ElevatedCard(modifier = modifier, shape = RoundedCornerShape(16.dp)) {
+    ElevatedCard(modifier = modifier, shape = RoundedCornerShape(20.dp)) {
         Column(
-            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
+            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            DynIcon(asset, fallback, 28.dp, label)
-            Spacer(Modifier.height(6.dp))
-            Text(label, fontSize = 12.sp)
+            Box(
+                Modifier.size(46.dp).clip(CircleShape).background(accent.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(fallback, label, Modifier.size(25.dp), tint = accent)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -1638,22 +1903,36 @@ fun PhrasebookScreen(vm: MainViewModel) {
 @Composable
 fun ConversationBox(vm: MainViewModel) {
     var input by remember { mutableStateOf("") }
-    var mine by remember { mutableStateOf(true) }
+    var pickA by remember { mutableStateOf(false) }
+    var pickB by remember { mutableStateOf(false) }
 
     Column {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "نامەکەت بنووسە و ڕاستەوخۆ دەگێڕدرێت بۆ زمانی هەڵبژێردراو",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = mine, onClick = { mine = true },
-                label = { Text("${vm.chatA.flag} ${vm.chatA.name}") }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            AssistChip(
+                onClick = { pickA = true },
+                label = { Text("${vm.chatA.flag} ${vm.chatA.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.weight(1f)
             )
-            FilterChip(
-                selected = !mine, onClick = { mine = false },
-                label = { Text("${vm.chatB.flag} ${vm.chatB.name}") }
+            IconButton(onClick = { vm.swapChat() }) {
+                Icon(Icons.Filled.SwapHoriz, "swap")
+            }
+            AssistChip(
+                onClick = { pickB = true },
+                label = { Text("${vm.chatB.flag} ${vm.chatB.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.weight(1f)
             )
         }
         Spacer(Modifier.height(8.dp))
-        vm.chat.takeLast(6).forEach { ChatBubble(it) }
+        vm.chat.takeLast(6).forEach { ChatBubble(it, vm) }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -1664,15 +1943,24 @@ fun ConversationBox(vm: MainViewModel) {
             )
             Spacer(Modifier.width(6.dp))
             IconButton(
-                onClick = { vm.sendChat(input, mine); input = "" },
+                onClick = { vm.sendChat(input); input = "" },
                 enabled = input.isNotBlank()
             ) { Icon(Icons.AutoMirrored.Filled.Send, "send") }
         }
     }
+
+    if (pickA) LangPickerSheet(false, vm.chatA,
+        onSelect = { it?.let { l -> vm.chatA = l }; pickA = false },
+        onDismiss = { pickA = false })
+
+    if (pickB) LangPickerSheet(false, vm.chatB,
+        onSelect = { it?.let { l -> vm.setChatTarget(l) }; pickB = false },
+        onDismiss = { pickB = false })
 }
 
 @Composable
-fun ChatBubble(msg: ChatMsg) {
+fun ChatBubble(msg: ChatMsg, vm: MainViewModel) {
+    val key = "chat" + msg.id
     Column(
         Modifier.fillMaxWidth().padding(vertical = 3.dp),
         horizontalAlignment = if (msg.mine) Alignment.End else Alignment.Start
@@ -1682,17 +1970,193 @@ fun ChatBubble(msg: ChatMsg) {
             else MaterialTheme.colorScheme.secondaryContainer,
             shape = RoundedCornerShape(14.dp)
         ) {
-            Column(Modifier.padding(10.dp).widthIn(max = 280.dp)) {
+            Column(Modifier.padding(10.dp).widthIn(max = 300.dp)) {
                 Text(msg.text, fontSize = 15.sp)
                 if (msg.busy) {
-                    Text("…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("وەردەگێڕێت…", fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 } else if (msg.translated.isNotBlank()) {
                     HorizontalDivider(Modifier.padding(vertical = 5.dp))
-                    Text(msg.translated, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            msg.translated, fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        IconButton(
+                            onClick = { vm.toggleSpeak(key, msg.translated, msg.tgt) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            if (vm.speakingKey == key) {
+                                Icon(Icons.Filled.Stop, "stop", Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.error)
+                            } else {
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, "listen", Modifier.size(20.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/* ==================================================================
+   IN-APP CAMERA (fast scan)
+   ================================================================== */
+
+@Composable
+fun CameraScanScreen(onCaptured: (Bitmap) -> Unit, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var capturing by remember { mutableStateOf(false) }
+
+    val previewView = remember {
+        PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+    }
+    val imageCapture = remember {
+        ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setTargetResolution(android.util.Size(1200, 1600))
+            .build()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val providerFuture = ProcessCameraProvider.getInstance(ctx)
+        providerFuture.addListener({
+            runCatching {
+                val provider = providerFuture.get()
+                val preview = Preview.Builder().build()
+                preview.setSurfaceProvider(previewView.surfaceProvider)
+                provider.unbindAll()
+                provider.bindToLifecycle(
+                    lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture
+                )
+            }
+        }, ContextCompat.getMainExecutor(ctx))
+        onDispose { runCatching { providerFuture.get().unbindAll() } }
+    }
+
+    BackHandler(onBack = onClose)
+
+    fun capture() {
+        if (capturing) return
+        capturing = true
+        imageCapture.takePicture(
+            ContextCompat.getMainExecutor(ctx),
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val rotation = image.imageInfo.rotationDegrees
+                    val raw = runCatching { image.toBitmap() }.getOrNull()
+                    image.close()
+                    if (raw == null) { capturing = false; return }
+                    val bmp = if (rotation != 0) {
+                        val m = android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }
+                        Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+                    } else raw
+                    onCaptured(bmp)
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    capturing = false
+                }
+            }
+        )
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+        ) { Icon(Icons.Filled.Close, "close", tint = Color.White) }
+
+        Text(
+            "دەقەکە لە ناوەڕاستدا دابنێ و دوگمەکە دابگرە",
+            color = Color.White, fontSize = 14.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 140.dp)
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 48.dp)
+                .size(78.dp)
+                .clip(CircleShape)
+                .background(Color.White)
+                .clickable(enabled = !capturing) { capture() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (capturing) {
+                CircularProgressIndicator(modifier = Modifier.size(34.dp), strokeWidth = 3.dp)
+            } else {
+                Box(
+                    Modifier.size(62.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+            }
+        }
+    }
+}
+
+/* ==================================================================
+   TELEGRAM
+   ================================================================== */
+
+private val telegramProfiles = listOf("osamanzeermustafa", "alankamaal")
+
+private fun openTelegram(ctx: Context, user: String) {
+    runCatching {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/$user")))
+    }
+}
+
+@Composable
+fun TelegramDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.AutoMirrored.Filled.Send, null, tint = TelegramBlue) },
+        title = { Text("تیلیگرام") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("یەکێک لە پرۆفایلەکان هەڵبژێرە", fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                telegramProfiles.forEach { user ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .clickable { openTelegram(ctx, user); onDismiss() }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.size(42.dp).clip(CircleShape).background(TelegramBlue),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(21.dp),
+                                tint = Color.White)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("@$user", fontWeight = FontWeight.SemiBold)
+                            Text("t.me/$user", fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("داخستن") } }
+    )
 }
 
 /* ==================================================================
@@ -1702,6 +2166,8 @@ fun ChatBubble(msg: ChatMsg) {
 @Composable
 fun SettingsScreen() {
     val ctx = LocalContext.current
+    var showTg by remember { mutableStateOf(false) }
+    if (showTg) TelegramDialog { showTg = false }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1721,6 +2187,7 @@ fun SettingsScreen() {
         Text("دەربارە", style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.primary)
         SettingRow("وەشان", "1.0.0") {}
+        SettingRow("تیلیگرام", "@osamanzeermustafa  •  @alankamaal") { showTg = true }
         SettingRow("پەیوەندی", "support@wargeran.app") {
             runCatching {
                 ctx.startActivity(Intent(Intent.ACTION_SENDTO).apply {
