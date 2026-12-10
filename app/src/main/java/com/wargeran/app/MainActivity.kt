@@ -351,6 +351,15 @@ class Store(ctx: Context) {
    TRANSLATION ENGINE (Gemini REST + ML Kit offline fallback)
    ================================================================== */
 
+const val QUALITY_RULES =
+    "QUALITY RULES: translate faithfully and completely. Keep every negation and command exactly " +
+    "(for example 'Do not X' must stay a prohibition, never become a plain statement). " +
+    "Never add words, ideas or details that are not in the source (do not invent adjectives such as 'civil'). " +
+    "Never invent or garble words: use only real, correct words of the target language. " +
+    "Translate 'incident' as an event/occurrence (not a disaster), 'factual' as based on facts, " +
+    "and keep the same register (formal stays formal). Use natural, fluent target-language phrasing. " +
+    "If the target is Kurdish, write only in the requested script, never mix in Latin letters or other dialect words. "
+
 object Gemini {
     private val models = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash")
     // configs: model index x (thinking minimal | default)
@@ -401,7 +410,7 @@ object Gemini {
         key: String, model: String, think: Boolean, prompt: String,
         onDelta: (suspend (String) -> Unit)?, media: List<Pair<String, ByteArray>> = emptyList()
     ): String = withContext(Dispatchers.IO) {
-        val gen = JSONObject().put("temperature", 0.2)
+        val gen = JSONObject().put("temperature", 0.1)
         if (think) gen.put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal"))
         val partsArr = JSONArray()
         for ((mime, bytes) in media) {
@@ -485,7 +494,7 @@ class Translator(private val apiKey: String) {
             val extra = if (strong)
                 "IMPORTANT: the text is NOT in the target language. You MUST translate it; never return the original text unchanged. "
             else ""
-            return head + extra +
+            return head + extra + QUALITY_RULES +
                 "Keep meaning, tone, names and line breaks. For Kurdish use exactly the dialect and script named. " +
                 "Output ONLY the translation in ${name(tgt)}.\n---\n" + text
         }
@@ -506,6 +515,7 @@ class Translator(private val apiKey: String) {
         val from = if (src == "auto") "the language shown on them (detect it)" else name(src)
         val prompt = "The attached images are consecutive pages of a document written in $from. " +
             "Read all the text on them, including Arabic-script and Kurdish text, and translate it into ${name(tgt)}. " +
+            QUALITY_RULES +
             "Keep the order, headings, paragraphs and lists. For Kurdish use exactly the dialect and script named. " +
             "Output ONLY the translation, with no page labels or comments."
         return Gemini.stream(key, prompt, onDelta, jpegs.map { "image/jpeg" to it }).trim()
@@ -519,7 +529,7 @@ class Translator(private val apiKey: String) {
         if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە")
         val from = if (src == "auto") "the language the document is written in (detect it)" else name(src)
         val prompt = "The attached PDF is a document written in $from. Read all its text, including Arabic-script and Kurdish text, " +
-            "and translate the whole document into ${name(tgt)}. Keep headings, paragraphs and lists in order. " +
+            "and translate the whole document into ${name(tgt)}. " + QUALITY_RULES + "Keep headings, paragraphs and lists in order. " +
             "For Kurdish use exactly the dialect and script named. Output ONLY the translation, no comments."
         return Gemini.stream(key, prompt, onDelta, listOf("application/pdf" to pdf)).trim()
     }
