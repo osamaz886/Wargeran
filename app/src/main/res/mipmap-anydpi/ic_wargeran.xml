@@ -1,1 +1,3 @@
-https://github.com/osamaz886/Wargeran/new/main/app/src/main/res/mipmap-anydpi?filename=ic_wargeran.xml
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/ic_wargeran_fg"/>
+</layer-list>
