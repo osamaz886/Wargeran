@@ -379,16 +379,16 @@ object Gemini {
         }
     }
 
-    suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?, media: List<Pair<String, ByteArray>> = emptyList()): String {
+    suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?, media: List<Pair<String, ByteArray>> = emptyList(), strong: Boolean = false): String {
         var last: Exception? = null
-        var i = good
+        var i = if (strong) configs.size - 1 else good
         var attempts = 0
         while (attempts < configs.size + 4) {
             val (model, think) = configs[i]
             var overloaded = false
             try {
                 val r = once(key, model, think, prompt, onDelta, media)
-                good = i
+                if (!strong) good = i
                 return r
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -481,9 +481,10 @@ class Translator(private val apiKey: String) {
 
     suspend fun translateChunk(
         text: String, src: String, tgt: String,
-        onDelta: (suspend (String) -> Unit)? = null
+        onDelta: (suspend (String) -> Unit)? = null,
+        quality: Boolean = false
     ): String {
-        val ck = "$src|$tgt|$text"
+        val ck = (if (quality) "Q|" else "F|") + "$src|$tgt|$text"
         synchronized(cache) { cache[ck] }?.let { hit -> onDelta?.invoke(hit); return hit }
         val key = apiKey.ifBlank { BuildConfig.GEMINI_API_KEY }
         if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە")
@@ -498,6 +499,20 @@ class Translator(private val apiKey: String) {
                 "Keep meaning, tone, names and line breaks. For Kurdish use exactly the dialect and script named. " +
                 "Output ONLY the translation in ${name(tgt)}.\n---\n" + text
         }
+        if (quality) {
+            // pass 1: strong model drafts, pass 2: strong model proofreads and streams the final text
+            val draft = Gemini.stream(key, mk(false), null, emptyList(), true).trim()
+            val review = "You are a meticulous Kurdish/Arabic/English editor. Below are a SOURCE text and a DRAFT translation into ${name(tgt)}.\n" +
+                "Check the draft word by word. Fix: mistranslations; lost or inverted negations and commands; added or missing information; " +
+                "garbled, misspelled or non-existent words; wrong dialect or wrong script; unnatural phrasing. " +
+                QUALITY_RULES +
+                "Output ONLY the final corrected translation in ${name(tgt)}, nothing else.\n" +
+                "=== SOURCE ===\n$text\n=== DRAFT ===\n$draft"
+            val fin = Gemini.stream(key, review, onDelta, emptyList(), true).trim()
+            val res = fin.ifBlank { draft }
+            if (res.isNotBlank()) synchronized(cache) { cache[ck] = res }
+            return res
+        }
         var out = Gemini.stream(key, mk(false), onDelta).trim()
         if (src != tgt && text.trim().length > 1 && out.replace(Regex("\\s+"), " ") == text.trim().replace(Regex("\\s+"), " ")) {
             out = Gemini.stream(key, mk(true), onDelta).trim()
@@ -508,7 +523,8 @@ class Translator(private val apiKey: String) {
 
     suspend fun translateImages(
         jpegs: List<ByteArray>, src: String, tgt: String,
-        onDelta: (suspend (String) -> Unit)? = null
+        onDelta: (suspend (String) -> Unit)? = null,
+        quality: Boolean = false
     ): String {
         val key = apiKey.ifBlank { BuildConfig.GEMINI_API_KEY }
         if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە")
@@ -518,7 +534,7 @@ class Translator(private val apiKey: String) {
             QUALITY_RULES +
             "Keep the order, headings, paragraphs and lists. For Kurdish use exactly the dialect and script named. " +
             "Output ONLY the translation, with no page labels or comments."
-        return Gemini.stream(key, prompt, onDelta, jpegs.map { "image/jpeg" to it }).trim()
+        return Gemini.stream(key, prompt, onDelta, jpegs.map { "image/jpeg" to it }, quality).trim()
     }
 
     suspend fun translatePdf(
@@ -773,6 +789,11 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     var pendingPdf by mutableStateOf<Uri?>(null)
+    var highQuality by mutableStateOf(true)
+    private fun kurdish(c: String) = c == "ckb" || c == "kmr" || c == "kmrl"
+    private fun useQ(src: String, tgt: String) = highQuality && (kurdish(src) || kurdish(tgt))
+
+    fun setQuality(v: Boolean) { highQuality = v; scheduleAuto(0) }
     private var job: Job? = null
     private var autoJob: Job? = null
     private var token = 0
@@ -831,9 +852,9 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
             try {
                 val chunks = TextChunker.chunk(text)
                 if (chunks.size <= 1) {
-                    val r = translator.translateChunk(text, src, tgt) { d ->
+                    val r = translator.translateChunk(text, src, tgt, { d ->
                         if (my == token) translatedText = d
-                    }
+                    }, useQ(src, tgt))
                     if (my == token) translatedText = r
                 } else {
                     val results = arrayOfNulls<String>(chunks.size)
@@ -843,7 +864,7 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
                         chunks.mapIndexed { i, c ->
                             async {
                                 sem.withPermit {
-                                    val r = translator.translateChunk(c, src, tgt)
+                                    val r = translator.translateChunk(c, src, tgt, null, useQ(src, tgt))
                                     results[i] = r
                                     withContext(Dispatchers.Main) {
                                         done++
@@ -1063,9 +1084,9 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
                     groups.mapIndexed { gi, g ->
                         async {
                             sem.withPermit {
-                                val r = translator.translateImages(g, src, tgt) { d ->
+                                val r = translator.translateImages(g, src, tgt, { d ->
                                     if (groups.size == 1 && my == token) translatedText = d
-                                }
+                                }, useQ(src, tgt))
                                 results[gi] = r
                                 withContext(Dispatchers.Main) {
                                     done++
@@ -1539,6 +1560,25 @@ fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
                     LangButton(vm.tgtLang, false, { showTgtPicker = true },
                         Modifier.weight(1f), Color.White)
                 }
+            }
+        }
+
+        /* ---------- Quality toggle ---------- */
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                FilterChip(
+                    selected = vm.highQuality,
+                    onClick = { vm.setQuality(!vm.highQuality) },
+                    label = { Text(if (vm.highQuality) "کوالیتی بەرز (کوردی)" else "خێرا") },
+                    leadingIcon = {
+                        Icon(if (vm.highQuality) Icons.Filled.Check else Icons.Filled.Translate, null, Modifier.size(18.dp))
+                    }
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (vm.highQuality) "دوو هەنگاو: وەرگێڕان + پێداچوونەوە" else "یەک هەنگاو، خێراترین",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
