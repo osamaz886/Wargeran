@@ -48,6 +48,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -116,6 +117,14 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -336,6 +345,99 @@ class Store(ctx: Context) {
    TRANSLATION ENGINE (Gemini REST + ML Kit offline fallback)
    ================================================================== */
 
+object Gemini {
+    private val models = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    // configs: model index x (thinking minimal | default)
+    private val configs = models.flatMap { m -> listOf(m to true, m to false) }
+    @Volatile private var good = 0
+
+    class HttpErr(val code: Int, msg: String) : Exception("API $code: $msg")
+
+    fun prewarm() {
+        runCatching {
+            val c = URL("https://generativelanguage.googleapis.com/").openConnection() as HttpURLConnection
+            c.connectTimeout = 5000; c.readTimeout = 5000
+            c.responseCode
+            (c.errorStream ?: c.inputStream)?.use { it.readBytes() }
+        }
+    }
+
+    suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?): String {
+        var last: Exception? = null
+        var i = good
+        var tries = 0
+        while (tries < configs.size) {
+            val (model, think) = configs[i]
+            try {
+                val r = once(key, model, think, prompt, onDelta)
+                good = i
+                return r
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: HttpErr) {
+                last = e
+                if (e.code == 429 || e.code >= 500) {
+                    // same config is fine, just try the next one quickly
+                }
+            } catch (e: Exception) {
+                last = e
+            }
+            i = (i + 1) % configs.size
+            tries++
+        }
+        throw last ?: IllegalStateException("API")
+    }
+
+    private suspend fun once(
+        key: String, model: String, think: Boolean, prompt: String,
+        onDelta: (suspend (String) -> Unit)?
+    ): String = withContext(Dispatchers.IO) {
+        val gen = JSONObject().put("temperature", 0.2)
+        if (think) gen.put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal"))
+        val body = JSONObject()
+            .put("contents", JSONArray().put(
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            .put("generationConfig", gen).toString()
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse&key=$key")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true
+            connectTimeout = 15_000; readTimeout = 60_000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept-Encoding", "identity")
+        }
+        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            throw HttpErr(code, err.take(160))
+        }
+        val sb = StringBuilder()
+        conn.inputStream.bufferedReader().use { br ->
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val line = br.readLine() ?: break
+                if (!line.startsWith("data:")) continue
+                val js = line.substring(5).trim()
+                if (js.isEmpty()) continue
+                val parts = runCatching {
+                    JSONObject(js).getJSONArray("candidates").getJSONObject(0)
+                        .getJSONObject("content").getJSONArray("parts")
+                }.getOrNull() ?: continue
+                var added = false
+                for (k in 0 until parts.length()) {
+                    val p = parts.getJSONObject(k)
+                    if (p.optBoolean("thought", false)) continue
+                    val t = p.optString("text", "")
+                    if (t.isNotEmpty()) { sb.append(t); added = true }
+                }
+                if (added && onDelta != null) onDelta(sb.toString().trimStart())
+            }
+        }
+        if (sb.isEmpty()) throw IllegalStateException("وەڵامی بەتاڵ")
+        sb.toString()
+    }
+}
+
 class Translator(private val apiKey: String) {
 
     private fun name(code: String): String = when (code) {
@@ -349,45 +451,36 @@ class Translator(private val apiKey: String) {
         else -> code
     }
 
-    suspend fun translateChunk(text: String, src: String, tgt: String): String =
-        withContext(Dispatchers.IO) {
-            val key = apiKey.ifBlank { BuildConfig.GEMINI_API_KEY }
-            if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە — لە gradle.properties دایبنێ")
-            val prompt = buildString {
-                append("You are a professional translator, expert in Kurdish dialects. ")
-                append("Translate from ${name(src)} to ${name(tgt)}. ")
-                append("Preserve meaning, tone, names and paragraph breaks. ")
-                append("When Kurdish is involved, use the exact dialect and script named and never mix dialects. ")
-                append("Reply ONLY with the translation, no notes.\n---\n")
-                append(text)
-            }
-            val body = JSONObject()
-                .put("contents", JSONArray().put(
-                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-                )).toString()
+    private val cache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 200
+    }
 
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent?key=$key")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 30_000
-                readTimeout = 90_000
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
-            try {
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val resp = stream?.bufferedReader()?.use { it.readText() } ?: ""
-                if (code !in 200..299) throw IllegalStateException("API $code: ${resp.take(160)}")
-                val json = JSONObject(resp)
-                json.getJSONArray("candidates").getJSONObject(0)
-                    .getJSONObject("content").getJSONArray("parts")
-                    .getJSONObject(0).getString("text").trim()
-            } finally {
-                conn.disconnect()
-            }
+    suspend fun translateChunk(
+        text: String, src: String, tgt: String,
+        onDelta: (suspend (String) -> Unit)? = null
+    ): String {
+        val ck = "$src|$tgt|$text"
+        synchronized(cache) { cache[ck] }?.let { hit -> onDelta?.invoke(hit); return hit }
+        val key = apiKey.ifBlank { BuildConfig.GEMINI_API_KEY }
+        if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە")
+        fun mk(strong: Boolean): String {
+            val head = if (src == "auto")
+                "First detect the language of the text below (it may be Kurdish Sorani, Badini, Arabic, English or any other). Then translate it into ${name(tgt)}. "
+            else "Translate from ${name(src)} to ${name(tgt)}. "
+            val extra = if (strong)
+                "IMPORTANT: the text is NOT in the target language. You MUST translate it; never return the original text unchanged. "
+            else ""
+            return head + extra +
+                "Keep meaning, tone, names and line breaks. For Kurdish use exactly the dialect and script named. " +
+                "Output ONLY the translation in ${name(tgt)}.\n---\n" + text
         }
+        var out = Gemini.stream(key, mk(false), onDelta).trim()
+        if (src != tgt && text.trim().length > 1 && out.replace(Regex("\\s+"), " ") == text.trim().replace(Regex("\\s+"), " ")) {
+            out = Gemini.stream(key, mk(true), onDelta).trim()
+        }
+        if (out.isNotBlank()) synchronized(cache) { cache[ck] = out }
+        return out
+    }
 
     /** ML Kit on-device fallback (major languages only). */
     suspend fun offline(text: String, src: String, tgt: String): String? = withContext(Dispatchers.IO) {
@@ -658,9 +751,38 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         phrases = store.phrases()
     }
 
+    private var job: Job? = null
+    private var autoJob: Job? = null
+    private var token = 0
+    private var autoId: Long? = null
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) { Gemini.prewarm() }
+    }
+
     fun setSource(t: String) {
         sourceText = t.take(5000)
         error = null
+        scheduleAuto()
+    }
+
+    fun setSrc(l: Lang?) { srcLang = l; scheduleAuto(0) }
+    fun setTgt(l: Lang) { tgtLang = l; scheduleAuto(0) }
+
+    fun clearAll() {
+        autoJob?.cancel(); job?.cancel(); token++
+        sourceText = ""; translatedText = ""; error = null; lastId = null; isLoading = false
+    }
+
+    private fun scheduleAuto(wait: Long = 450) {
+        autoJob?.cancel()
+        if (sourceText.isBlank()) {
+            job?.cancel(); token++; translatedText = ""; isLoading = false; return
+        }
+        autoJob = viewModelScope.launch {
+            if (wait > 0) delay(wait)
+            runTranslate(auto = true)
+        }
     }
 
     fun swap() {
@@ -673,33 +795,69 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         lastId = null
     }
 
-    fun translate() {
-        if (sourceText.isBlank() || isLoading) return
-        viewModelScope.launch {
-            isLoading = true; error = null; progress = 0f; translatedText = ""
-            val chunks = TextChunker.chunk(sourceText)
-            val sb = StringBuilder()
+    fun translate() { autoJob?.cancel(); runTranslate(auto = false) }
+
+    private fun runTranslate(auto: Boolean) {
+        val text = sourceText.trim()
+        if (text.isBlank()) return
+        val src = srcLang?.code ?: "auto"
+        val tgt = tgtLang.code
+        job?.cancel()
+        val my = ++token
+        job = viewModelScope.launch {
+            isLoading = true; error = null; progress = 0f
             try {
-                chunks.forEachIndexed { i, chunk ->
-                    sb.append(translator.translateChunk(chunk, srcLang?.code ?: "auto", tgtLang.code))
-                    if (i < chunks.lastIndex) sb.append("\n\n")
-                    progress = (i + 1f) / chunks.size
+                val chunks = TextChunker.chunk(text)
+                if (chunks.size <= 1) {
+                    val r = translator.translateChunk(text, src, tgt) { d ->
+                        if (my == token) translatedText = d
+                    }
+                    if (my == token) translatedText = r
+                } else {
+                    val results = arrayOfNulls<String>(chunks.size)
+                    val sem = Semaphore(3)
+                    var done = 0
+                    coroutineScope {
+                        chunks.mapIndexed { i, c ->
+                            async {
+                                sem.withPermit {
+                                    val r = translator.translateChunk(c, src, tgt)
+                                    results[i] = r
+                                    withContext(Dispatchers.Main) {
+                                        done++
+                                        if (my == token) {
+                                            progress = done.toFloat() / chunks.size
+                                            translatedText = results.filterNotNull().joinToString("\n\n")
+                                        }
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
                 }
-                translatedText = sb.toString().trim()
-                val rec = store.add(sourceText, translatedText, srcLang?.code ?: "auto", tgtLang.code)
+                if (my != token) return@launch
+                translatedText = translatedText.trim()
+                if (translatedText.isBlank()) throw IllegalStateException("وەڵامی بەتاڵ")
+                if (auto) autoId?.let { store.delete(it) }
+                val rec = store.add(text, translatedText, src, tgt)
+                autoId = if (auto) rec.id else null
                 lastId = rec.id
                 refresh()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val offline = translator.offline(sourceText, srcLang?.code ?: "en", tgtLang.code)
-                if (offline != null) {
-                    translatedText = offline
-                    lastId = store.add(sourceText, offline, srcLang?.code ?: "en", tgtLang.code).id
-                    refresh()
-                } else {
-                    error = "وەرگێڕان سەرکەوتوو نەبوو: ${e.message ?: "هەڵە"}"
+                if (my == token) {
+                    val offline = translator.offline(text, if (src == "auto") "en" else src, tgt)
+                    if (offline != null) {
+                        translatedText = offline
+                        lastId = store.add(text, offline, src, tgt).id
+                        refresh()
+                    } else {
+                        error = "وەرگێڕان سەرکەوتوو نەبوو: ${e.message ?: "هەڵە"}"
+                    }
                 }
             } finally {
-                isLoading = false
+                if (my == token) isLoading = false
             }
         }
     }
@@ -760,7 +918,7 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
             getApplication(),
             onPartial = { partialText = it },
             onFinal = {
-                if (it.isNotBlank()) sourceText = (sourceText + " " + it).trim().take(5000)
+                if (it.isNotBlank()) { sourceText = (sourceText + " " + it).trim().take(5000); scheduleAuto(0) }
                 partialText = ""
                 isListening = false
             },
@@ -847,7 +1005,7 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
                 getApplication<android.app.Application>().contentResolver
                     .openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
             }
-            if (text.isNotBlank()) sourceText = text.take(5000)
+            if (text.isNotBlank()) { sourceText = text.take(5000); scheduleAuto(0) }
         } catch (e: Exception) {
             error = "نەتوانرا فایل بخوێنرێتەوە"
         }
@@ -866,19 +1024,24 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         chat = chat.map { if (it.id == id) it.copy(busy = true, translated = "", tgt = tgt) else it }
         viewModelScope.launch {
             val result = runCatching {
-                val sb = StringBuilder()
                 val parts = TextChunker.chunk(text)
-                parts.forEachIndexed { i, p ->
-                    sb.append(translator.translateChunk(p, src, tgt))
-                    if (i < parts.lastIndex) sb.append("\n\n")
+                val r: String = if (parts.size <= 1) {
+                    translator.translateChunk(text, src, tgt) { d ->
+                        chat = chat.map { if (it.id == id) it.copy(translated = d, busy = false) else it }
+                    }
+                } else {
+                    val rs = arrayOfNulls<String>(parts.size)
+                    coroutineScope {
+                        parts.mapIndexed { i, p -> async { rs[i] = translator.translateChunk(p, src, tgt) } }.awaitAll()
+                    }
+                    rs.joinToString("\n\n") { it ?: "" }
                 }
-                sb.toString().trim()
-            }.getOrElse { "⚠️ ${it.message}" }
+                r.trim()
+            }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; "⚠️ ${it.message}" }
             chat = chat.map { if (it.id == id) it.copy(translated = result, busy = false) else it }
         }
     }
 
-    /** Changing the target language re-translates the last message into it. */
     fun setChatTarget(l: Lang) {
         chatB = l
         val last = chat.lastOrNull() ?: return
@@ -1001,9 +1164,18 @@ fun DynIcon(
    ACTIVITY
    ================================================================== */
 
+object LaunchAction { var go by mutableStateOf<String?>(null) }
+
 class MainActivity : ComponentActivity() {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        LaunchAction.go = intent.getStringExtra("go")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) LaunchAction.go = intent?.getStringExtra("go")
         enableEdgeToEdge()
         setContent {
             WargeranTheme {
@@ -1019,6 +1191,7 @@ class MainActivity : ComponentActivity() {
 
 enum class Scr(val title: String, val icon: ImageVector, val asset: String) {
     Home("سەرەتا", Icons.Filled.Home, "ic_3d_globe"),
+    Chat("گفتوگۆ", Icons.Filled.Forum, "ic_3d_chat"),
     History("مێژوو", Icons.Filled.History, "ic_3d_history"),
     Favorites("دڵخوازەکان", Icons.Filled.Star, "ic_3d_star"),
     Offline("زمانەکانی ئۆفلاین", Icons.Filled.Download, "ic_3d_download"),
@@ -1034,6 +1207,14 @@ fun WargeranRoot() {
     val ctx = LocalContext.current
     var screen by remember { mutableStateOf(Scr.Home) }
     var showTelegram by remember { mutableStateOf(false) }
+
+    LaunchedEffect(LaunchAction.go) {
+        when (LaunchAction.go) {
+            "chat" -> { screen = Scr.Chat; LaunchAction.go = null }
+            "history" -> { screen = Scr.History; LaunchAction.go = null }
+            "camera", "voice", "gallery", "document" -> screen = Scr.Home
+        }
+    }
 
     if (showTelegram) TelegramDialog { showTelegram = false }
 
@@ -1051,14 +1232,14 @@ fun WargeranRoot() {
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Image(
-                                painter = painterResource(R.drawable.ic_launcher_flag),
+                                painter = painterResource(R.drawable.ic_wargeran_fg),
                                 contentDescription = "logo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.size(56.dp).clip(CircleShape)
                             )
                             Spacer(Modifier.width(14.dp))
                             Column {
-                                Text("وەرگێران", fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                                Text("Kurd Translation", fontSize = 22.sp, fontWeight = FontWeight.Bold,
                                     color = Color.White)
                                 Text("سۆرانی • بادینی • ئینگلیزی …", fontSize = 12.sp,
                                     color = Color.White.copy(alpha = 0.85f))
@@ -1129,9 +1310,10 @@ fun WargeranRoot() {
                 )
             }
         ) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) {
+            Box(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
                 when (screen) {
-                    Scr.Home -> HomeScreen(vm)
+                    Scr.Home -> HomeScreen(vm) { screen = Scr.Chat }
+                    Scr.Chat -> ChatScreen(vm)
                     Scr.History -> HistoryScreen(vm) { screen = Scr.Home }
                     Scr.Favorites -> FavoritesScreen(vm) { screen = Scr.Home }
                     Scr.Offline -> OfflineScreen(vm)
@@ -1148,7 +1330,7 @@ fun WargeranRoot() {
    ================================================================== */
 
 @Composable
-fun HomeScreen(vm: MainViewModel) {
+fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var showSrcPicker by remember { mutableStateOf(false) }
@@ -1177,6 +1359,30 @@ fun HomeScreen(vm: MainViewModel) {
     val docLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri -> uri?.let { vm.importText(it) } }
+
+    LaunchedEffect(LaunchAction.go) {
+        when (LaunchAction.go) {
+            "camera" -> {
+                LaunchAction.go = null
+                val ok = ContextCompat.checkSelfPermission(
+                    ctx, android.Manifest.permission.CAMERA
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (ok) showCamera = true else cameraPermission.launch(android.Manifest.permission.CAMERA)
+            }
+            "voice" -> {
+                LaunchAction.go = null
+                if (!vm.isListening) audioPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            }
+            "gallery" -> {
+                LaunchAction.go = null
+                galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            "document" -> {
+                LaunchAction.go = null
+                docLauncher.launch("text/*")
+            }
+        }
+    }
 
     if (reader) {
         ReaderOverlay(vm.translatedText) { reader = false }
@@ -1272,7 +1478,7 @@ fun HomeScreen(vm: MainViewModel) {
                         }
                         AnimatedVisibility(vm.sourceText.isNotBlank()) {
                             IconButton(onClick = {
-                                vm.sourceText = ""; vm.translatedText = ""; vm.error = null; vm.lastId = null
+                                vm.clearAll()
                             }) { Icon(Icons.Filled.Close, "clear", Modifier.size(20.dp)) }
                         }
                     }
@@ -1443,11 +1649,18 @@ fun HomeScreen(vm: MainViewModel) {
         item {
             ElevatedCard(
                 shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth().clickable { scope.launch { } }
+                modifier = Modifier.fillMaxWidth().clickable { onChat() }
             ) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("دۆخی گفتوگۆ", fontWeight = FontWeight.SemiBold)
-                    ConversationBox(vm)
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Forum, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("دۆخی گفتوگۆ", fontWeight = FontWeight.SemiBold)
+                        Text("نامە بنووسە و یەکسەر دەگێڕدرێت", fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null,
+                        Modifier.graphicsLayer { rotationY = 180f })
                 }
             }
         }
@@ -1456,11 +1669,11 @@ fun HomeScreen(vm: MainViewModel) {
     }
 
     if (showSrcPicker) LangPickerSheet(true, vm.srcLang,
-        onSelect = { vm.srcLang = it; showSrcPicker = false },
+        onSelect = { vm.setSrc(it); showSrcPicker = false },
         onDismiss = { showSrcPicker = false })
 
     if (showTgtPicker) LangPickerSheet(false, vm.tgtLang,
-        onSelect = { it?.let { l -> vm.tgtLang = l }; showTgtPicker = false },
+        onSelect = { it?.let { l -> vm.setTgt(l) }; showTgtPicker = false },
         onDismiss = { showTgtPicker = false })
 }
 
@@ -1901,6 +2114,76 @@ fun PhrasebookScreen(vm: MainViewModel) {
    ================================================================== */
 
 @Composable
+fun ChatScreen(vm: MainViewModel) {
+    var input by remember { mutableStateOf("") }
+    var pickA by remember { mutableStateOf(false) }
+    var pickB by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val lastText = vm.chat.lastOrNull()?.translated
+    LaunchedEffect(vm.chat.size, lastText) {
+        if (vm.chat.isNotEmpty()) listState.animateScrollToItem(vm.chat.lastIndex)
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            AssistChip(
+                onClick = { pickA = true },
+                label = { Text("${vm.chatA.flag} ${vm.chatA.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = { vm.swapChat() }) { Icon(Icons.Filled.SwapHoriz, "swap") }
+            AssistChip(
+                onClick = { pickB = true },
+                label = { Text("${vm.chatB.flag} ${vm.chatB.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            if (vm.chat.isEmpty()) {
+                item {
+                    Text(
+                        "نامەکەت بنووسە و ڕاستەوخۆ دەگێڕدرێت بۆ زمانی هەڵبژێردراو",
+                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(24.dp)
+                    )
+                }
+            }
+            items(vm.chat, key = { it.id }) { ChatBubble(it, vm) }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = input, onValueChange = { input = it },
+                placeholder = { Text("بنووسە…") },
+                shape = RoundedCornerShape(24.dp),
+                maxLines = 4,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            FilledIconButton(
+                onClick = { vm.sendChat(input); input = "" },
+                enabled = input.isNotBlank()
+            ) { Icon(Icons.AutoMirrored.Filled.Send, "send") }
+        }
+    }
+    if (pickA) LangPickerSheet(false, vm.chatA,
+        onSelect = { it?.let { l -> vm.chatA = l }; pickA = false },
+        onDismiss = { pickA = false })
+    if (pickB) LangPickerSheet(false, vm.chatB,
+        onSelect = { it?.let { l -> vm.setChatTarget(l) }; pickB = false },
+        onDismiss = { pickB = false })
+}
+
+@Composable
 fun ConversationBox(vm: MainViewModel) {
     var input by remember { mutableStateOf("") }
     var pickA by remember { mutableStateOf(false) }
@@ -2165,9 +2448,6 @@ fun TelegramDialog(onDismiss: () -> Unit) {
 
 @Composable
 fun SettingsScreen() {
-    val ctx = LocalContext.current
-    var showTg by remember { mutableStateOf(false) }
-    if (showTg) TelegramDialog { showTg = false }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2180,21 +2460,12 @@ fun SettingsScreen() {
         Spacer(Modifier.height(12.dp))
         Text("وەرگێڕان", style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.primary)
-        SettingRow("جۆری وەرگێڕان", "Gemini AI + ئۆفلاین") {}
         SettingRow("سنووری دەق", "٥٠٠٠ پیت") {}
 
         Spacer(Modifier.height(12.dp))
         Text("دەربارە", style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.primary)
         SettingRow("وەشان", "1.0.0") {}
-        SettingRow("تیلیگرام", "@osamanzeermustafa  •  @alankamaal") { showTg = true }
-        SettingRow("پەیوەندی", "support@wargeran.app") {
-            runCatching {
-                ctx.startActivity(Intent(Intent.ACTION_SENDTO).apply {
-                    data = Uri.parse("mailto:support@wargeran.app")
-                })
-            }
-        }
     }
 }
 
