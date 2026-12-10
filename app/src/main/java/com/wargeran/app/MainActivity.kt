@@ -43,6 +43,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -362,14 +368,14 @@ object Gemini {
         }
     }
 
-    suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?, pdf: ByteArray? = null): String {
+    suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?, media: List<Pair<String, ByteArray>> = emptyList()): String {
         var last: Exception? = null
         var i = good
         var tries = 0
         while (tries < configs.size) {
             val (model, think) = configs[i]
             try {
-                val r = once(key, model, think, prompt, onDelta, pdf)
+                val r = once(key, model, think, prompt, onDelta, media)
                 good = i
                 return r
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -390,15 +396,15 @@ object Gemini {
 
     private suspend fun once(
         key: String, model: String, think: Boolean, prompt: String,
-        onDelta: (suspend (String) -> Unit)?, pdf: ByteArray? = null
+        onDelta: (suspend (String) -> Unit)?, media: List<Pair<String, ByteArray>> = emptyList()
     ): String = withContext(Dispatchers.IO) {
         val gen = JSONObject().put("temperature", 0.2)
         if (think) gen.put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal"))
         val partsArr = JSONArray()
-        if (pdf != null) {
-            val b64 = android.util.Base64.encodeToString(pdf, android.util.Base64.NO_WRAP)
+        for ((mime, bytes) in media) {
+            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
             partsArr.put(JSONObject().put("inline_data",
-                JSONObject().put("mime_type", "application/pdf").put("data", b64)))
+                JSONObject().put("mime_type", mime).put("data", b64)))
         }
         partsArr.put(JSONObject().put("text", prompt))
         val body = JSONObject()
@@ -407,7 +413,7 @@ object Gemini {
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse&key=$key")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true
-            connectTimeout = 15_000; readTimeout = if (pdf != null) 180_000 else 60_000
+            connectTimeout = 15_000; readTimeout = if (media.isNotEmpty()) 180_000 else 60_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept-Encoding", "identity")
         }
@@ -488,6 +494,20 @@ class Translator(private val apiKey: String) {
         return out
     }
 
+    suspend fun translateImages(
+        jpegs: List<ByteArray>, src: String, tgt: String,
+        onDelta: (suspend (String) -> Unit)? = null
+    ): String {
+        val key = apiKey.ifBlank { BuildConfig.GEMINI_API_KEY }
+        if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە")
+        val from = if (src == "auto") "the language shown on them (detect it)" else name(src)
+        val prompt = "The attached images are consecutive pages of a document written in $from. " +
+            "Read all the text on them, including Arabic-script and Kurdish text, and translate it into ${name(tgt)}. " +
+            "Keep the order, headings, paragraphs and lists. For Kurdish use exactly the dialect and script named. " +
+            "Output ONLY the translation, with no page labels or comments."
+        return Gemini.stream(key, prompt, onDelta, jpegs.map { "image/jpeg" to it }).trim()
+    }
+
     suspend fun translatePdf(
         pdf: ByteArray, src: String, tgt: String,
         onDelta: (suspend (String) -> Unit)? = null
@@ -498,7 +518,7 @@ class Translator(private val apiKey: String) {
         val prompt = "The attached PDF is a document written in $from. Read all its text, including Arabic-script and Kurdish text, " +
             "and translate the whole document into ${name(tgt)}. Keep headings, paragraphs and lists in order. " +
             "For Kurdish use exactly the dialect and script named. Output ONLY the translation, no comments."
-        return Gemini.stream(key, prompt, onDelta, pdf).trim()
+        return Gemini.stream(key, prompt, onDelta, listOf("application/pdf" to pdf)).trim()
     }
 
     /** ML Kit on-device fallback (major languages only). */
@@ -770,6 +790,7 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         phrases = store.phrases()
     }
 
+    var pendingPdf by mutableStateOf<Uri?>(null)
     private var job: Job? = null
     private var autoJob: Job? = null
     private var token = 0
@@ -1022,23 +1043,64 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         val cr = getApplication<android.app.Application>().contentResolver
         val type = cr.getType(uri) ?: ""
         if (!type.contains("pdf") && !uri.toString().lowercase().endsWith(".pdf")) { importText(uri); return }
+        pendingPdf = uri
+    }
+
+    fun cancelPdf() { pendingPdf = null }
+
+    fun translatePdfPages(uri: Uri, pages: List<Int>) {
+        pendingPdf = null
+        if (pages.isEmpty()) return
         autoJob?.cancel(); job?.cancel()
         val my = ++token
         val src = srcLang?.code ?: "auto"
         val tgt = tgtLang.code
+        val sorted = pages.sorted().take(30)
+        val label = "📄 PDF  (پەڕە: " + sorted.joinToString("، ") { (it + 1).toString() } + ")"
         job = viewModelScope.launch {
             isLoading = true; error = null; progress = 0f
-            sourceText = "📄 PDF"; translatedText = ""; lastId = null
+            sourceText = label; translatedText = ""; lastId = null
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    cr.openInputStream(uri)?.use { it.readBytes() }
-                } ?: throw IllegalStateException("نەتوانرا فایلەکە بخوێنرێتەوە")
-                if (bytes.size > 10_000_000) throw IllegalStateException("PDFـەکە زۆر گەورەیە (زیاتر لە ١٠ مێگابایت)")
-                val r = translator.translatePdf(bytes, src, tgt) { d -> if (my == token) translatedText = d }
+                val imgs = withContext(Dispatchers.IO) {
+                    val h = PdfHolder(getApplication(), uri)
+                    try {
+                        sorted.map { p ->
+                            val bmp = h.render(p, 1400)
+                            val out = java.io.ByteArrayOutputStream()
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                            bmp.recycle()
+                            out.toByteArray()
+                        }
+                    } finally { h.close() }
+                }
+                val groups = imgs.chunked(4)
+                val results = arrayOfNulls<String>(groups.size)
+                val sem = Semaphore(2)
+                var done = 0
+                coroutineScope {
+                    groups.mapIndexed { gi, g ->
+                        async {
+                            sem.withPermit {
+                                val r = translator.translateImages(g, src, tgt) { d ->
+                                    if (groups.size == 1 && my == token) translatedText = d
+                                }
+                                results[gi] = r
+                                withContext(Dispatchers.Main) {
+                                    done++
+                                    if (my == token) {
+                                        progress = done.toFloat() / groups.size
+                                        translatedText = results.filterNotNull().joinToString("\n\n")
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
                 if (my != token) return@launch
+                val r = results.filterNotNull().joinToString("\n\n").trim()
                 translatedText = r
                 if (r.isBlank()) throw IllegalStateException("هیچ دەقێک نەدۆزرایەوە")
-                lastId = store.add("📄 PDF", r, src, tgt).id
+                lastId = store.add(label, r, src, tgt).id
                 refresh()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1420,6 +1482,10 @@ fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
     val docLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let { vm.importDoc(it) } }
+
+    vm.pendingPdf?.let { u ->
+        PdfPagePicker(u, onDismiss = { vm.cancelPdf() }) { pages -> vm.translatePdfPages(u, pages) }
+    }
 
     LaunchedEffect(LaunchAction.go) {
         when (LaunchAction.go) {
@@ -2173,6 +2239,137 @@ fun PhrasebookScreen(vm: MainViewModel) {
 /* ==================================================================
    CONVERSATION
    ================================================================== */
+
+class PdfHolder(ctx: Context, uri: Uri) {
+    private val pfd = ctx.contentResolver.openFileDescriptor(uri, "r")
+        ?: throw IllegalStateException("PDF")
+    private val r = android.graphics.pdf.PdfRenderer(pfd)
+    val count: Int = r.pageCount
+
+    @Synchronized
+    fun render(i: Int, width: Int): Bitmap {
+        val p = r.openPage(i)
+        try {
+            val h = (width.toFloat() * p.height / p.width).toInt().coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(width, h, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(android.graphics.Color.WHITE)
+            p.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            return bmp
+        } finally {
+            p.close()
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        runCatching { r.close() }
+        runCatching { pfd.close() }
+    }
+}
+
+@Composable
+fun PdfThumb(h: PdfHolder, i: Int, sel: Boolean, onClick: () -> Unit) {
+    val bmp by produceState<Bitmap?>(null, i) {
+        value = withContext(Dispatchers.IO) { runCatching { h.render(i, 360) }.getOrNull() }
+    }
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        Modifier
+            .aspectRatio(0.72f)
+            .clip(shape)
+            .background(Color.White)
+            .border(if (sel) 3.dp else 1.dp,
+                if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(onClick = onClick)
+    ) {
+        val b = bmp
+        if (b != null) {
+            Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        } else {
+            CircularProgressIndicator(Modifier.align(Alignment.Center).size(20.dp), strokeWidth = 2.dp)
+        }
+        Text(
+            "${i + 1}", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
+                .background(Color(0xAA000000), RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 1.dp)
+        )
+        if (sel) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(5.dp).size(22.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Filled.Check, null, Modifier.size(15.dp), tint = Color.White) }
+        }
+    }
+}
+
+@Composable
+fun PdfPagePicker(uri: Uri, onDismiss: () -> Unit, onTranslate: (List<Int>) -> Unit) {
+    val ctx = LocalContext.current
+    var holder by remember { mutableStateOf<PdfHolder?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<Int>()) }
+    DisposableEffect(uri) {
+        val h = runCatching { PdfHolder(ctx, uri) }.getOrNull()
+        if (h == null) failed = true else holder = h
+        onDispose { h?.close() }
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "close") }
+                    Column(Modifier.weight(1f)) {
+                        Text("پەڕەکان هەڵبژێرە", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("دەست بدە بە پەڕەکاندا بۆ هەڵبژاردن • زۆرینە ٣٠ پەڕە", fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                val h = holder
+                if (failed) {
+                    Text("نەتوانرا PDFـەکە بکرێتەوە", Modifier.padding(24.dp),
+                        color = MaterialTheme.colorScheme.error)
+                } else if (h != null) {
+                    val n = h.count
+                    Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AssistChip(onClick = { selected = (0 until n).take(30).toSet() }, label = { Text("هەموو") })
+                        AssistChip(onClick = { selected = emptySet() }, label = { Text("هیچ") })
+                        Text("${selected.size} / $n", Modifier.align(Alignment.CenterVertically),
+                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(n) { i ->
+                            PdfThumb(h, i, i in selected) {
+                                selected = if (i in selected) selected - i
+                                else if (selected.size < 30) selected + i else selected
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = { onTranslate(selected.sorted()) },
+                        enabled = selected.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth().padding(12.dp).height(52.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text("وەرگێڕانی پەڕە هەڵبژێردراوەکان", fontSize = 16.sp) }
+                } else {
+                    Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun ChatScreen(vm: MainViewModel) {
