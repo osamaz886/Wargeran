@@ -352,12 +352,14 @@ class Store(ctx: Context) {
    ================================================================== */
 
 object Gemini {
-    private val models = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    private val models = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash")
     // configs: model index x (thinking minimal | default)
     private val configs = models.flatMap { m -> listOf(m to true, m to false) }
     @Volatile private var good = 0
 
-    class HttpErr(val code: Int, msg: String) : Exception("API $code: $msg")
+    class HttpErr(val code: Int, msg: String) : Exception(
+        if (code == 503 || code == 429) "سێرڤەری Gemini ئێستا قەرەباڵغە، چەند چرکەیەکی تر دووبارە هەوڵ بدەوە"
+        else "API $code: $msg")
 
     fun prewarm() {
         runCatching {
@@ -371,9 +373,10 @@ object Gemini {
     suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?, media: List<Pair<String, ByteArray>> = emptyList()): String {
         var last: Exception? = null
         var i = good
-        var tries = 0
-        while (tries < configs.size) {
+        var attempts = 0
+        while (attempts < configs.size + 4) {
             val (model, think) = configs[i]
+            var overloaded = false
             try {
                 val r = once(key, model, think, prompt, onDelta, media)
                 good = i
@@ -382,14 +385,14 @@ object Gemini {
                 throw e
             } catch (e: HttpErr) {
                 last = e
-                if (e.code == 429 || e.code >= 500) {
-                    // same config is fine, just try the next one quickly
-                }
+                overloaded = e.code == 429 || e.code >= 500
             } catch (e: Exception) {
                 last = e
             }
-            i = (i + 1) % configs.size
-            tries++
+            i = if (overloaded) ((i / 2) + 1) * 2 else i + 1
+            i %= configs.size
+            if (overloaded && i == 0) delay(1200)
+            attempts++
         }
         throw last ?: IllegalStateException("API")
     }
@@ -561,42 +564,11 @@ object Ocr {
         return out.toByteArray()
     }
 
-    private suspend fun call(jpeg: ByteArray): String = withContext(Dispatchers.IO) {
+    private suspend fun call(jpeg: ByteArray): String {
         val key = BuildConfig.GEMINI_API_KEY
         if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە")
-        val b64 = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
-        val body = JSONObject().put(
-            "contents", JSONArray().put(
-                JSONObject().put(
-                    "parts", JSONArray()
-                        .put(JSONObject().put("inline_data",
-                            JSONObject().put("mime_type", "image/jpeg").put("data", b64)))
-                        .put(JSONObject().put("text", PROMPT))
-                )
-            )
-        ).toString()
-
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent?key=$key")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 30_000
-            readTimeout = 90_000
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        try {
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val resp = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (code !in 200..299) throw IllegalStateException("API $code: ${resp.take(160)}")
-            val text = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts")
-                .getJSONObject(0).getString("text").trim()
-            if (text == "NO_TEXT") "" else text
-        } finally {
-            conn.disconnect()
-        }
+        val text = Gemini.stream(key, PROMPT, null, listOf("image/jpeg" to jpeg)).trim()
+        return if (text == "NO_TEXT") "" else text
     }
 
     suspend fun fromBitmap(bmp: Bitmap): String {
