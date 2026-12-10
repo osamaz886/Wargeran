@@ -1,3 +1,15 @@
 <resources>
-    <string name="app_name">وەرگێران</string>
+    <string name="app_name">Kurd Translation</string>
+    <string name="sc_camera">کامێرا</string>
+    <string name="sc_camera_long">سکانی کامێرا</string>
+    <string name="sc_voice">دەنگ</string>
+    <string name="sc_voice_long">وەرگێڕانی دەنگی</string>
+    <string name="sc_chat">گفتوگۆ</string>
+    <string name="sc_chat_long">دۆخی گفتوگۆ</string>
+    <string name="sc_history">مێژوو</string>
+    <string name="sc_history_long">مێژووی وەرگێڕان</string>
+    <string name="sc_gallery">گەلەری</string>
+    <string name="sc_gallery_long">وەرگێڕانی وێنە</string>
+    <string name="sc_doc">دۆکیومێنت</string>
+    <string name="sc_doc_long">وەرگێڕانی دۆکیومێنت</string>
 </resources>
