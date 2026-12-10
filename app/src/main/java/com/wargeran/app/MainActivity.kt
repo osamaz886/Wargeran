@@ -1142,9 +1142,9 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
             val result = runCatching {
                 val parts = TextChunker.chunk(text)
                 val r: String = if (parts.size <= 1) {
-                    translator.translateChunk(text, src, tgt) { d ->
+                    translator.translateChunk(text, src, tgt, onDelta = { d ->
                         chat = chat.map { if (it.id == id) it.copy(translated = d, busy = false) else it }
-                    }
+                    })
                 } else {
                     val rs = arrayOfNulls<String>(parts.size)
                     coroutineScope {
