@@ -362,14 +362,14 @@ object Gemini {
         }
     }
 
-    suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?): String {
+    suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?, pdf: ByteArray? = null): String {
         var last: Exception? = null
         var i = good
         var tries = 0
         while (tries < configs.size) {
             val (model, think) = configs[i]
             try {
-                val r = once(key, model, think, prompt, onDelta)
+                val r = once(key, model, think, prompt, onDelta, pdf)
                 good = i
                 return r
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -390,18 +390,24 @@ object Gemini {
 
     private suspend fun once(
         key: String, model: String, think: Boolean, prompt: String,
-        onDelta: (suspend (String) -> Unit)?
+        onDelta: (suspend (String) -> Unit)?, pdf: ByteArray? = null
     ): String = withContext(Dispatchers.IO) {
         val gen = JSONObject().put("temperature", 0.2)
         if (think) gen.put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal"))
+        val partsArr = JSONArray()
+        if (pdf != null) {
+            val b64 = android.util.Base64.encodeToString(pdf, android.util.Base64.NO_WRAP)
+            partsArr.put(JSONObject().put("inline_data",
+                JSONObject().put("mime_type", "application/pdf").put("data", b64)))
+        }
+        partsArr.put(JSONObject().put("text", prompt))
         val body = JSONObject()
-            .put("contents", JSONArray().put(
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            .put("contents", JSONArray().put(JSONObject().put("parts", partsArr)))
             .put("generationConfig", gen).toString()
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse&key=$key")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true
-            connectTimeout = 15_000; readTimeout = 60_000
+            connectTimeout = 15_000; readTimeout = if (pdf != null) 180_000 else 60_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept-Encoding", "identity")
         }
@@ -480,6 +486,19 @@ class Translator(private val apiKey: String) {
         }
         if (out.isNotBlank()) synchronized(cache) { cache[ck] = out }
         return out
+    }
+
+    suspend fun translatePdf(
+        pdf: ByteArray, src: String, tgt: String,
+        onDelta: (suspend (String) -> Unit)? = null
+    ): String {
+        val key = apiKey.ifBlank { BuildConfig.GEMINI_API_KEY }
+        if (key.isBlank()) throw IllegalStateException("GEMINI_API_KEY بەتاڵە")
+        val from = if (src == "auto") "the language the document is written in (detect it)" else name(src)
+        val prompt = "The attached PDF is a document written in $from. Read all its text, including Arabic-script and Kurdish text, " +
+            "and translate the whole document into ${name(tgt)}. Keep headings, paragraphs and lists in order. " +
+            "For Kurdish use exactly the dialect and script named. Output ONLY the translation, no comments."
+        return Gemini.stream(key, prompt, onDelta, pdf).trim()
     }
 
     /** ML Kit on-device fallback (major languages only). */
@@ -999,6 +1018,38 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         }
     }
 
+    fun importDoc(uri: Uri) {
+        val cr = getApplication<android.app.Application>().contentResolver
+        val type = cr.getType(uri) ?: ""
+        if (!type.contains("pdf") && !uri.toString().lowercase().endsWith(".pdf")) { importText(uri); return }
+        autoJob?.cancel(); job?.cancel()
+        val my = ++token
+        val src = srcLang?.code ?: "auto"
+        val tgt = tgtLang.code
+        job = viewModelScope.launch {
+            isLoading = true; error = null; progress = 0f
+            sourceText = "📄 PDF"; translatedText = ""; lastId = null
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    cr.openInputStream(uri)?.use { it.readBytes() }
+                } ?: throw IllegalStateException("نەتوانرا فایلەکە بخوێنرێتەوە")
+                if (bytes.size > 10_000_000) throw IllegalStateException("PDFـەکە زۆر گەورەیە (زیاتر لە ١٠ مێگابایت)")
+                val r = translator.translatePdf(bytes, src, tgt) { d -> if (my == token) translatedText = d }
+                if (my != token) return@launch
+                translatedText = r
+                if (r.isBlank()) throw IllegalStateException("هیچ دەقێک نەدۆزرایەوە")
+                lastId = store.add("📄 PDF", r, src, tgt).id
+                refresh()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (my == token) error = "PDF: ${e.message ?: "هەڵە"}"
+            } finally {
+                if (my == token) isLoading = false
+            }
+        }
+    }
+
     fun importText(uri: Uri) = viewModelScope.launch {
         try {
             val text = withContext(Dispatchers.IO) {
@@ -1284,10 +1335,20 @@ fun WargeranRoot() {
             topBar = {
                 TopAppBar(
                     title = {
-                        Text(
-                            if (screen == Scr.Home) "وەرگێران" else screen.title,
-                            fontWeight = FontWeight.Bold, fontSize = 22.sp
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (screen == Scr.Home) {
+                                Image(
+                                    painter = painterResource(R.drawable.ic_wargeran_fg),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(34.dp).clip(CircleShape)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text(
+                                if (screen == Scr.Home) "Kurd Translation" else screen.title,
+                                fontWeight = FontWeight.Bold, fontSize = 22.sp
+                            )
+                        }
                     },
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
@@ -1357,8 +1418,8 @@ fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
     ) { uri -> uri?.let { vm.scanUri(it) } }
 
     val docLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri -> uri?.let { vm.importText(it) } }
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let { vm.importDoc(it) } }
 
     LaunchedEffect(LaunchAction.go) {
         when (LaunchAction.go) {
@@ -1379,7 +1440,7 @@ fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
             }
             "document" -> {
                 LaunchAction.go = null
-                docLauncher.launch("text/*")
+                docLauncher.launch(arrayOf("application/pdf", "text/*"))
             }
         }
     }
@@ -1506,7 +1567,7 @@ fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
                     )
                 }
                 QuickAction(Modifier.weight(1f), "ic_3d_book", Icons.Filled.UploadFile, "دۆکیومێنت", accent = Color(0xFF1E88E5)) {
-                    docLauncher.launch("text/*")
+                    docLauncher.launch(arrayOf("application/pdf", "text/*"))
                 }
             }
         }
