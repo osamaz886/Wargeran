@@ -1,27 +1,52 @@
-shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-<shortcut android:shortcutId="voice" android:enabled="true" android:icon="@drawable/ic_sc_mic" android:shortcutShortLabel="@string/sc_voice" android:shortcutLongLabel="@string/sc_voice_long">
-<intent android:action="android.intent.action.VIEW" android:targetPackage="com.wargeran.app" android:targetClass="com.wargeran.app.MainActivity">
-<extra android:name="go" android:value="voice"/>
-</intent>
-</shortcut>
-<shortcut android:shortcutId="camera" android:enabled="true" android:icon="@drawable/ic_sc_camera" android:shortcutShortLabel="@string/sc_camera" android:shortcutLongLabel="@string/sc_camera_long">
-<intent android:action="android.intent.action.VIEW" android:targetPackage="com.wargeran.app" android:targetClass="com.wargeran.app.MainActivity">
-<extra android:name="go" android:value="camera"/>
-</intent>
-</shortcut>
-<shortcut android:shortcutId="gallery" android:enabled="true" android:icon="@drawable/ic_sc_gallery" android:shortcutShortLabel="@string/sc_gallery" android:shortcutLongLabel="@string/sc_gallery_long">
-<intent android:action="android.intent.action.VIEW" android:targetPackage="com.wargeran.app" android:targetClass="com.wargeran.app.MainActivity">
-<extra android:name="go" android:value="gallery"/>
-</intent>
-</shortcut>
-<shortcut android:shortcutId="document" android:enabled="true" android:icon="@drawable/ic_sc_doc" android:shortcutShortLabel="@string/sc_doc" android:shortcutLongLabel="@string/sc_doc_long">
-<intent android:action="android.intent.action.VIEW" android:targetPackage="com.wargeran.app" android:targetClass="com.wargeran.app.MainActivity">
-<extra android:name="go" android:value="document"/>
-</intent>
-</shortcut>
-<shortcut android:shortcutId="chat" android:enabled="true" android:icon="@drawable/ic_sc_chat" android:shortcutShortLabel="@string/sc_chat" android:shortcutLongLabel="@string/sc_chat_long">
-<intent android:action="android.intent.action.VIEW" android:targetPackage="com.wargeran.app" android:targetClass="com.wargeran.app.MainActivity">
-<extra android:name="go" android:value="chat"/>
-</intent>
-</shortcut>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="voice" android:enabled="true"
+        android:icon="@drawable/ic_sc_mic"
+        android:shortcutShortLabel="@string/sc_voice"
+        android:shortcutLongLabel="@string/sc_voice_long">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.wargeran.app"
+            android:targetClass="com.wargeran.app.MainActivity">
+            <extra android:name="go" android:value="voice"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="camera" android:enabled="true"
+        android:icon="@drawable/ic_sc_camera"
+        android:shortcutShortLabel="@string/sc_camera"
+        android:shortcutLongLabel="@string/sc_camera_long">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.wargeran.app"
+            android:targetClass="com.wargeran.app.MainActivity">
+            <extra android:name="go" android:value="camera"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="gallery" android:enabled="true"
+        android:icon="@drawable/ic_sc_gallery"
+        android:shortcutShortLabel="@string/sc_gallery"
+        android:shortcutLongLabel="@string/sc_gallery_long">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.wargeran.app"
+            android:targetClass="com.wargeran.app.MainActivity">
+            <extra android:name="go" android:value="gallery"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="document" android:enabled="true"
+        android:icon="@drawable/ic_sc_doc"
+        android:shortcutShortLabel="@string/sc_doc"
+        android:shortcutLongLabel="@string/sc_doc_long">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.wargeran.app"
+            android:targetClass="com.wargeran.app.MainActivity">
+            <extra android:name="go" android:value="document"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="chat" android:enabled="true"
+        android:icon="@drawable/ic_sc_chat"
+        android:shortcutShortLabel="@string/sc_chat"
+        android:shortcutLongLabel="@string/sc_chat_long">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.wargeran.app"
+            android:targetClass="com.wargeran.app.MainActivity">
+            <extra android:name="go" android:value="chat"/>
+        </intent>
+    </shortcut>
 </shortcuts>
