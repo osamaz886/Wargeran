@@ -1,12 +1,4 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-<path android:fillColor="#FFFFFF" android:pathData="M0,0h108v108h-108z"/>
-<path android:fillColor="#F4797C" android:pathData="M0,0h108v42h-108z"/>
-<path android:fillColor="#FFFFFF" android:pathData="M0,42h108v24h-108z"/>
-<path android:fillColor="#7DBB8E" android:pathData="M0,66h108v42h-108z"/>
-<path android:fillColor="#FECA41" android:pathData="M44.5,54a9.5,9.5 0 1,0 19,0a9.5,9.5 0 1,0 -19,0z"/>
-<path android:fillColor="#FECA41" android:pathData="M52.75,45.09L54,37L55.25,45.09ZM55.43,45.11L59.01,37.76L57.82,45.85ZM57.99,45.93L63.58,39.95L60.06,47.34ZM60.19,47.46L67.29,43.4L61.75,49.42ZM61.84,49.58L69.82,47.79L62.75,51.91ZM62.79,52.08L70.95,52.73L62.98,54.58ZM62.97,54.76L70.57,57.78L62.41,57.2ZM62.34,57.37L68.72,62.5L61.09,59.54ZM60.98,59.68L65.56,66.46L59.14,61.39ZM59,61.49L61.38,69.32L56.74,62.57ZM56.57,62.63L56.53,70.81L54.09,63ZM53.91,63L51.47,70.81L51.43,62.63ZM51.26,62.57L46.62,69.32L49,61.49ZM48.86,61.39L42.44,66.46L47.02,59.68ZM46.91,59.54L39.28,62.5L45.66,57.37ZM45.59,57.2L37.43,57.78L45.03,54.76ZM45.02,54.58L37.05,52.73L45.21,52.08ZM45.25,51.91L38.18,47.79L46.16,49.58ZM46.25,49.42L40.71,43.4L47.81,47.46ZM47.94,47.34L44.42,39.95L50.01,45.93ZM50.18,45.85L48.99,37.76L52.57,45.11Z"/>
-<group android:scaleX="2.4" android:scaleY="2.4" android:translateX="25.2" android:translateY="25.2">
-<path android:fillColor="#FFFFFF" android:strokeColor="#FFFFFF" android:strokeWidth="2.2" android:strokeLineJoin="round" android:pathData="M12.87,15.07l-2.54,-2.51 0.03,-0.03c1.74,-1.94 2.98,-4.17 3.71,-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5,7.92 10.44,9.75 9,11.35 8.07,10.32 7.3,9.19 6.69,8h-2c0.73,1.63 1.73,3.17 2.98,4.56l-5.09,5.02L4,19l5,-5 3.11,3.11 0.76,-2.04zM18.5,10h-2L12,22h2l1.12,-3h4.75L21,22h2l-4.5,-12zM15.88,17l1.62,-4.33L19.12,17h-3.24z"/>
-<path android:fillColor="#00695C" android:pathData="M12.87,15.07l-2.54,-2.51 0.03,-0.03c1.74,-1.94 2.98,-4.17 3.71,-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5,7.92 10.44,9.75 9,11.35 8.07,10.32 7.3,9.19 6.69,8h-2c0.73,1.63 1.73,3.17 2.98,4.56l-5.09,5.02L4,19l5,-5 3.11,3.11 0.76,-2.04zM18.5,10h-2L12,22h2l1.12,-3h4.75L21,22h2l-4.5,-12zM15.88,17l1.62,-4.33L19.12,17h-3.24z"/>
-</group>
-</vector>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_wargeran_fg"/>
+    <foreground android:drawable="@drawable/ic_wargeran_launcher_fg"/>
+</adaptive-icon>
