@@ -106,6 +106,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDirection
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -351,9 +353,12 @@ class Store(ctx: Context) {
    TRANSLATION ENGINE (Gemini REST + ML Kit offline fallback)
    ================================================================== */
 
+const val SHORT_RULES =
+    "Output ONLY the translated text: no labels, no notes, no quotes. Keep every negation and command exactly; never add or invent words. "
+
 const val QUALITY_RULES =
     "OUTPUT RULE: output ONLY the translated text itself. No labels, no 'Language detected', no notes, no explanations, no quotes, no prefixes or suffixes. " +
-    "QUALITY RULES: translate faithfully and completely. Keep every negation and command exactly " +
+    "QUALITY RULES: translate faithfully and completely. Translate 'after Asr' / 'دوای عەسر' / 'after the afternoon prayer' as late afternoon or evening, never as 'after noon' (which is the hottest time). Keep every negation and command exactly " +
     "(for example 'Do not X' must stay a prohibition, never become a plain statement). " +
     "Never add words, ideas or details that are not in the source (do not invent adjectives such as 'civil'). " +
     "Never invent or garble words: use only real, correct words of the target language. " +
@@ -398,7 +403,7 @@ object Gemini {
 
     suspend fun stream(key: String, prompt: String, onDelta: (suspend (String) -> Unit)?, media: List<Pair<String, ByteArray>> = emptyList(), strong: Boolean = false): String {
         var last: Exception? = null
-        var i = if (strong) configs.size - 1 else good
+        var i = if (strong) configs.size - 2 else good
         var attempts = 0
         while (attempts < configs.size + 4) {
             val (model, think) = configs[i]
@@ -484,8 +489,8 @@ class Translator(private val apiKey: String) {
     private fun name(code: String): String = when (code) {
         "auto" -> "the auto-detected source language"
         "ckb" -> "Kurdish Sorani (کوردی سۆرانی), written in the Arabic-based Kurdish script"
-        "kmr" -> "Kurdish Badini / Kurmanji as spoken in Duhok, Zakho and Amedi (کوردی بادینی), written in the Arabic-based Kurdish script (NOT Latin letters)"
-        "kmrl" -> "Kurdish Kurmanji / Badini written in the Latin Hawar alphabet (Kurmancî)"
+        "kmr" -> "Kurdish Badini / Kurmanji as spoken in Duhok, Zakho and Amedi (کوردی بادینی), written in the Arabic-based Kurdish script (NOT Latin letters). Use real Badini words and forms (e.g. گەلەک not زۆر, دبیت not ڕەنگە/بەلکی, گرتی/ڤەگرتی not داخراو, ئەز/تە/ئەم/دێ), and avoid Sorani-only words. The text must be Badini in EVERY sentence, never Sorani. Badini grammar and words: past tense 'گۆت' (NOT گوتی), 'کر' (NOT کردی), 'گەهشتن' (NOT گەیشتن), 'زانین'; present with د- prefix 'دکەت/دچیت/دبیت' (NOT دەکات/دەچێت/دەبێت); 'دڤێت/دڤێم' (NOT دەمەوێت/دەیەوێت); 'ڤە' for 'ەوە' ('ڤەگەڕاندن', 'دەرکەفتن', 'دمینن ڤە' NOT 'دەمێننەوە'); no -ەکە definite suffix: use -ا/-ێ ('فلتەرا مەزن', 'مۆتۆرێ', 'گوندێ'), plural ezafe -ێن ('ئەندازیارێن'); 'ژ' = from/because, 'ژ بەر هندێ' or 'ژ ڤێ چەندێ' for 'بۆیە'; 'کو' for 'کە'; 'دەمێ' for 'کاتێک'; 'پشتی' for 'دوای'; 'بەری' for 'پێش'; 'نیڤرۆ', 'ئێڤار', 'ئەڤڕۆ', 'هەمی' for 'هەموو', 'ئاڤ' for 'ئاو', 'گەلەک جاران' for 'زۆرجار', 'ب لەز' for 'بە پەلە', 'ل' for 'لە', 'د ... دا' for 'لە ... دا', 'هەتا', 'ئەگەر'. Verbs like 'پشکنین' become 'پشکنین/ڤەکۆلان', 'پاک کرن'; use infinitive -ن/-ن forms with 'کرن' (پاقژکرن, گەڕاندن). Never use Sorani forms such as گوتی, دەست پێ کرد, گەڕێنانەوە, پێش, هەموو, ئاو, زۆر"
+        "kmrl" -> "Kurdish Kurmanji (Kurmancî) written ONLY in the Latin Hawar alphabet. Use real Kurmanji words and grammar (e.g. 'lê' for 'but', 'heke/eger' for 'if', 'ji ber ku', 'hê/hîn' for 'still', 'di van çend salên dawî de', 'rê/rêyan' for roads, 'sibeh', 'êvar'). Common traps: 'want' = 'bixwaze' (NOT 'bixwîne', which means 'read'); 'often' = 'pir caran'; 'hill/mound' = 'girek' or 'tepe'; 'car' = 'otomobîl' or 'erebe'; 'closed' = 'girtî'; 'afternoon (late, around Asr prayer)' = 'êvar' or 'piştî îkindî', never 'piştî nîvro' (that means after noon); 'exceeds 45' = 'ji 45 derbas dibe'. More traps: 'machine/device' = 'makîne' or 'alav' (write ONLY Latin letters, never Cyrillic or Arabic); 'pressure' = 'zext' (NOT 'pekef'); 'station' = 'stasyon'; 'electricity' = 'elektrîk' or 'kehreb' (NOT 'ceyran'); 'mud and sand' = 'heriyê û qûm'; 'therefore' = 'Ji ber vê yekê'; 'filter' = 'fîltere'; 'water' = 'av'; 'pump' = 'pompe'. Never invent words: if unsure, use the common Kurmanji word or a short descriptive phrase. NEVER output any Arabic-script letter or any English word; use Latin digits and punctuation only"
         "ar" -> "Arabic"; "en" -> "English"; "tr" -> "Turkish"; "fa" -> "Persian"
         "de" -> "German"; "fr" -> "French"; "es" -> "Spanish"; "ru" -> "Russian"
         "zh" -> "Chinese"; "hi" -> "Hindi"; "ur" -> "Urdu"
@@ -494,6 +499,28 @@ class Translator(private val apiKey: String) {
 
     private val cache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 200
+    }
+
+    private suspend fun purify(key: String, text: String, tgt: String): String {
+        if (text.length < 4) return text
+        val arabicCount = text.count { it in '\u0600'..'\u06FF' }
+        val latinCount = text.count { it in 'A'..'Z' || it in 'a'..'z' }
+        val letters = (arabicCount + latinCount).coerceAtLeast(1)
+        val bad = when (tgt) {
+            "kmrl" -> arabicCount > 0
+            "ckb", "kmr" -> latinCount * 100 / letters > 20
+            else -> false
+        }
+        if (!bad) return text
+        val p = "The text below is a Kurdish translation that mixes scripts or contains English or wrong-script words. " +
+            "Rewrite it completely in ${name(tgt)}. Replace every foreign or wrong-script word with the correct real word of that dialect, " +
+            "fix typos and verb forms, keep the meaning and line breaks. Output ONLY the corrected text.\n---\n" + text
+        return try {
+            val r = withTimeoutOrNull(25_000) { Gemini.stream(key, p, null, emptyList(), true).trim() }
+            if (!r.isNullOrBlank() && r.length > text.length * 0.5 && r.length < text.length * 2) r else text
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) { text }
     }
 
     suspend fun translateChunk(
@@ -512,21 +539,31 @@ class Translator(private val apiKey: String) {
             val extra = if (strong)
                 "IMPORTANT: the text is NOT in the target language. You MUST translate it; never return the original text unchanged. "
             else ""
-            return head + extra + QUALITY_RULES +
+            return head + extra + SHORT_RULES +
                 "Keep meaning, tone, names and line breaks. For Kurdish use exactly the dialect and script named. " +
                 "Output ONLY the translation in ${name(tgt)}.\n---\n" + text
         }
         if (quality) {
-            // pass 1: strong model drafts, pass 2: strong model proofreads and streams the final text
-            val draft = Gemini.stream(key, mk(false), null, emptyList(), true).trim()
-            val review = "You are a meticulous Kurdish/Arabic/English editor. Below are a SOURCE text and a DRAFT translation into ${name(tgt)}.\n" +
-                "Check the draft word by word. Fix: mistranslations; lost or inverted negations and commands; added or missing information; " +
-                "garbled, misspelled or non-existent words; wrong dialect or wrong script; unnatural phrasing. " +
-                QUALITY_RULES +
-                "Output ONLY the final corrected translation in ${name(tgt)}, nothing else.\n" +
-                "=== SOURCE ===\n$text\n=== DRAFT ===\n$draft"
-            val fin = Gemini.stream(key, review, onDelta, emptyList(), true).trim()
-            val res = fin.ifBlank { draft }
+            // 1) fast model streams the draft to the screen immediately
+            val strongDraft = tgt == "kmrl" || src == "kmrl" || tgt == "kmr"
+            val draft = Gemini.stream(key, mk(false), onDelta, emptyList(), strongDraft).trim()
+            var res = draft
+            // 2) strong model silently proofreads; its result replaces the draft when ready
+            if (draft.isNotBlank() && text.trim().length >= 6) {
+                val review = "You are a meticulous native-level editor and translator. Below are a SOURCE text and a DRAFT translation into ${name(tgt)}.\n" +
+                    "Check the draft word by word and return the best final translation. Fix: mistranslations; lost or inverted negations and commands; " +
+                    "added or missing information; garbled, misspelled or non-existent words; wrong grammar (verb forms, tenses); wrong dialect or script; unnatural phrasing. " +
+                    QUALITY_RULES +
+                    "Output ONLY the final translation in ${name(tgt)}.\n" +
+                    "=== SOURCE ===\n$text\n=== DRAFT ===\n$draft"
+                val fin = try {
+                    withTimeoutOrNull(30_000) { Gemini.stream(key, review, null, emptyList(), true).trim() }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) { null }
+                if (!fin.isNullOrBlank() && fin.length > draft.length * 0.4 && fin.length < draft.length * 2.5 + 20) res = fin
+            }
+            res = purify(key, res, tgt)
             if (res.isNotBlank()) synchronized(cache) { cache[ck] = res }
             return res
         }
@@ -534,6 +571,7 @@ class Translator(private val apiKey: String) {
         if (src != tgt && text.trim().length > 1 && out.replace(Regex("\\s+"), " ") == text.trim().replace(Regex("\\s+"), " ")) {
             out = Gemini.stream(key, mk(true), onDelta).trim()
         }
+        out = purify(key, out, tgt)
         if (out.isNotBlank()) synchronized(cache) { cache[ck] = out }
         return out
     }
@@ -806,9 +844,10 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     var pendingPdf by mutableStateOf<Uri?>(null)
+    private var lastSendAt = 0L
     var highQuality by mutableStateOf(true)
     private fun kurdish(c: String) = c == "ckb" || c == "kmr" || c == "kmrl"
-    private fun useQ(src: String, tgt: String) = highQuality && (kurdish(src) || kurdish(tgt))
+    private fun useQ(src: String, tgt: String) = highQuality
 
     fun setQuality(v: Boolean) { highQuality = v; scheduleAuto(0) }
     private var job: Job? = null
@@ -1148,6 +1187,9 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
     fun sendChat(text: String) {
         val t = text.trim()
         if (t.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (chat.lastOrNull()?.text == t && now - lastSendAt < 2500) return
+        lastSendAt = now
         val msg = ChatMsg(text = t, mine = !chatFlipped, busy = true, src = chatA.code, tgt = chatB.code)
         chat = chat + msg
         translateChat(msg.id, t, chatA.code, chatB.code)
@@ -1161,11 +1203,11 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
                 val r: String = if (parts.size <= 1) {
                     translator.translateChunk(text, src, tgt, onDelta = { d ->
                         chat = chat.map { if (it.id == id) it.copy(translated = d, busy = false) else it }
-                    })
+                    }, quality = true)
                 } else {
                     val rs = arrayOfNulls<String>(parts.size)
                     coroutineScope {
-                        parts.mapIndexed { i, p -> async { rs[i] = translator.translateChunk(p, src, tgt) } }.awaitAll()
+                        parts.mapIndexed { i, p -> async { rs[i] = translator.translateChunk(p, src, tgt, null, true) } }.awaitAll()
                     }
                     rs.joinToString("\n\n") { it ?: "" }
                 }
@@ -1392,23 +1434,6 @@ fun WargeranRoot() {
                             modifier = Modifier.padding(vertical = 2.dp)
                         )
                     }
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    NavigationDrawerItem(
-                        icon = { Icon(Icons.AutoMirrored.Filled.Send, "telegram", tint = TelegramBlue) },
-                        label = {
-                            Column {
-                                Text("تیلیگرام")
-                                Text("٢ پرۆفایل", fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        selected = false,
-                        onClick = {
-                            showTelegram = true
-                            scope.launch { drawerState.close() }
-                        },
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    )
                 }
             }
         }
@@ -1580,25 +1605,6 @@ fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
             }
         }
 
-        /* ---------- Quality toggle ---------- */
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                FilterChip(
-                    selected = vm.highQuality,
-                    onClick = { vm.setQuality(!vm.highQuality) },
-                    label = { Text(if (vm.highQuality) "کوالیتی بەرز (کوردی)" else "خێرا") },
-                    leadingIcon = {
-                        Icon(if (vm.highQuality) Icons.Filled.Check else Icons.Filled.Translate, null, Modifier.size(18.dp))
-                    }
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (vm.highQuality) "دوو هەنگاو: وەرگێڕان + پێداچوونەوە" else "یەک هەنگاو، خێراترین",
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
         /* ---------- Input card ---------- */
         item {
             ElevatedCard(shape = RoundedCornerShape(20.dp)) {
@@ -1619,7 +1625,7 @@ fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
                             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                         ),
                         maxLines = Int.MAX_VALUE,
-                        textStyle = LocalTextStyle.current.copy(fontSize = 17.sp, lineHeight = 26.sp)
+                        textStyle = LocalTextStyle.current.copy(fontSize = 17.sp, lineHeight = 26.sp, textDirection = TextDirection.Content)
                     )
                     if (vm.isListening) {
                         Text("🎤 دەنگ دەگرم… ${vm.partialText}",
@@ -1749,7 +1755,8 @@ fun HomeScreen(vm: MainViewModel, onChat: () -> Unit = {}) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 28.dp))
                         else -> SelectionContainer {
-                            Text(vm.translatedText, fontSize = 17.sp, lineHeight = 28.sp)
+                            Text(vm.translatedText, fontSize = 17.sp, lineHeight = 28.sp,
+                                style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -2461,6 +2468,7 @@ fun ChatScreen(vm: MainViewModel) {
             OutlinedTextField(
                 value = input, onValueChange = { input = it },
                 placeholder = { Text("بنووسە…") },
+                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                 shape = RoundedCornerShape(24.dp),
                 maxLines = 4,
                 modifier = Modifier.weight(1f)
@@ -2551,7 +2559,7 @@ fun ChatBubble(msg: ChatMsg, vm: MainViewModel) {
             shape = RoundedCornerShape(14.dp)
         ) {
             Column(Modifier.padding(10.dp).widthIn(max = 300.dp)) {
-                Text(msg.text, fontSize = 15.sp)
+                Text(msg.text, fontSize = 15.sp, style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
                 if (msg.busy) {
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2565,6 +2573,7 @@ fun ChatBubble(msg: ChatMsg, vm: MainViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             msg.translated, fontSize = 15.sp,
+                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f, fill = false)
                         )
