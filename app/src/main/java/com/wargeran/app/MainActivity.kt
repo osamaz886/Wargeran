@@ -489,8 +489,8 @@ class Translator(private val apiKey: String) {
     private fun name(code: String): String = when (code) {
         "auto" -> "the auto-detected source language"
         "ckb" -> "Kurdish Sorani (کوردی سۆرانی), written in the Arabic-based Kurdish script"
-        "kmr" -> "Kurdish Badini / Kurmanji as spoken in Duhok, Zakho and Amedi (کوردی بادینی), written in the Arabic-based Kurdish script (NOT Latin letters)"
-        "kmrl" -> "Kurdish Kurmanji / Badini written in the Latin Hawar alphabet (Kurmancî)"
+        "kmr" -> "Kurdish Badini / Kurmanji as spoken in Duhok, Zakho and Amedi (کوردی بادینی), written in the Arabic-based Kurdish script (NOT Latin letters). Use real Badini words and forms (e.g. گەلەک not زۆر, دبیت/بەلکی not ڕەنگە, گرتی/ڤەگرتی not داخراو, ئەز/تە/ئەم/دێ), and avoid Sorani-only words"
+        "kmrl" -> "Kurdish Kurmanji (Kurmancî) written ONLY in the Latin Hawar alphabet. Use real Kurmanji words and grammar (e.g. 'lê' for 'but', 'heke/eger' for 'if', 'ji ber ku', 'hê/hîn' for 'still', 'di van çend salên dawî de', 'rê/rêyan' for roads, 'sibeh', 'piştî nîvro'). NEVER output any Arabic-script letter or any English word; use Latin digits and punctuation only"
         "ar" -> "Arabic"; "en" -> "English"; "tr" -> "Turkish"; "fa" -> "Persian"
         "de" -> "German"; "fr" -> "French"; "es" -> "Spanish"; "ru" -> "Russian"
         "zh" -> "Chinese"; "hi" -> "Hindi"; "ur" -> "Urdu"
@@ -499,6 +499,28 @@ class Translator(private val apiKey: String) {
 
     private val cache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 200
+    }
+
+    private suspend fun purify(key: String, text: String, tgt: String): String {
+        if (text.length < 4) return text
+        val arabicCount = text.count { it in '\u0600'..'\u06FF' }
+        val latinCount = text.count { it in 'A'..'Z' || it in 'a'..'z' }
+        val letters = (arabicCount + latinCount).coerceAtLeast(1)
+        val bad = when (tgt) {
+            "kmrl" -> arabicCount > 0
+            "ckb", "kmr" -> latinCount * 100 / letters > 20
+            else -> false
+        }
+        if (!bad) return text
+        val p = "The text below is a Kurdish translation that mixes scripts or contains English or wrong-script words. " +
+            "Rewrite it completely in ${name(tgt)}. Replace every foreign or wrong-script word with the correct real word of that dialect, " +
+            "fix typos and verb forms, keep the meaning and line breaks. Output ONLY the corrected text.\n---\n" + text
+        return try {
+            val r = withTimeoutOrNull(25_000) { Gemini.stream(key, p, null, emptyList(), true).trim() }
+            if (!r.isNullOrBlank() && r.length > text.length * 0.5 && r.length < text.length * 2) r else text
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) { text }
     }
 
     suspend fun translateChunk(
@@ -540,6 +562,7 @@ class Translator(private val apiKey: String) {
                 } catch (e: Exception) { null }
                 if (!fin.isNullOrBlank() && fin.length > draft.length * 0.4 && fin.length < draft.length * 2.5 + 20) res = fin
             }
+            res = purify(key, res, tgt)
             if (res.isNotBlank()) synchronized(cache) { cache[ck] = res }
             return res
         }
@@ -547,6 +570,7 @@ class Translator(private val apiKey: String) {
         if (src != tgt && text.trim().length > 1 && out.replace(Regex("\\s+"), " ") == text.trim().replace(Regex("\\s+"), " ")) {
             out = Gemini.stream(key, mk(true), onDelta).trim()
         }
+        out = purify(key, out, tgt)
         if (out.isNotBlank()) synchronized(cache) { cache[ck] = out }
         return out
     }
