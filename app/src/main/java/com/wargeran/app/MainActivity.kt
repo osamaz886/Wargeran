@@ -358,7 +358,7 @@ const val SHORT_RULES =
 
 const val QUALITY_RULES =
     "OUTPUT RULE: output ONLY the translated text itself. No labels, no 'Language detected', no notes, no explanations, no quotes, no prefixes or suffixes. " +
-    "QUALITY RULES: translate faithfully and completely. Keep every negation and command exactly " +
+    "QUALITY RULES: translate faithfully and completely. Translate 'after Asr' / 'دوای عەسر' / 'after the afternoon prayer' as late afternoon or evening, never as 'after noon' (which is the hottest time). Keep every negation and command exactly " +
     "(for example 'Do not X' must stay a prohibition, never become a plain statement). " +
     "Never add words, ideas or details that are not in the source (do not invent adjectives such as 'civil'). " +
     "Never invent or garble words: use only real, correct words of the target language. " +
@@ -490,7 +490,7 @@ class Translator(private val apiKey: String) {
         "auto" -> "the auto-detected source language"
         "ckb" -> "Kurdish Sorani (کوردی سۆرانی), written in the Arabic-based Kurdish script"
         "kmr" -> "Kurdish Badini / Kurmanji as spoken in Duhok, Zakho and Amedi (کوردی بادینی), written in the Arabic-based Kurdish script (NOT Latin letters). Use real Badini words and forms (e.g. گەلەک not زۆر, دبیت/بەلکی not ڕەنگە, گرتی/ڤەگرتی not داخراو, ئەز/تە/ئەم/دێ), and avoid Sorani-only words"
-        "kmrl" -> "Kurdish Kurmanji (Kurmancî) written ONLY in the Latin Hawar alphabet. Use real Kurmanji words and grammar (e.g. 'lê' for 'but', 'heke/eger' for 'if', 'ji ber ku', 'hê/hîn' for 'still', 'di van çend salên dawî de', 'rê/rêyan' for roads, 'sibeh', 'piştî nîvro'). NEVER output any Arabic-script letter or any English word; use Latin digits and punctuation only"
+        "kmrl" -> "Kurdish Kurmanji (Kurmancî) written ONLY in the Latin Hawar alphabet. Use real Kurmanji words and grammar (e.g. 'lê' for 'but', 'heke/eger' for 'if', 'ji ber ku', 'hê/hîn' for 'still', 'di van çend salên dawî de', 'rê/rêyan' for roads, 'sibeh', 'êvar'). Common traps: 'want' = 'bixwaze' (NOT 'bixwîne', which means 'read'); 'often' = 'pir caran'; 'hill/mound' = 'girek' or 'tepe'; 'car' = 'otomobîl' or 'erebe'; 'closed' = 'girtî'; 'afternoon (late, around Asr prayer)' = 'êvar' or 'piştî îkindî', never 'piştî nîvro' (that means after noon); 'exceeds 45' = 'ji 45 derbas dibe'. NEVER output any Arabic-script letter or any English word; use Latin digits and punctuation only"
         "ar" -> "Arabic"; "en" -> "English"; "tr" -> "Turkish"; "fa" -> "Persian"
         "de" -> "German"; "fr" -> "French"; "es" -> "Spanish"; "ru" -> "Russian"
         "zh" -> "Chinese"; "hi" -> "Hindi"; "ur" -> "Urdu"
@@ -545,7 +545,8 @@ class Translator(private val apiKey: String) {
         }
         if (quality) {
             // 1) fast model streams the draft to the screen immediately
-            val draft = Gemini.stream(key, mk(false), onDelta).trim()
+            val strongDraft = tgt == "kmrl" || src == "kmrl"
+            val draft = Gemini.stream(key, mk(false), onDelta, emptyList(), strongDraft).trim()
             var res = draft
             // 2) strong model silently proofreads; its result replaces the draft when ready
             if (draft.isNotBlank() && text.trim().length >= 6) {
