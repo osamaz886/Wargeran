@@ -358,7 +358,7 @@ const val SHORT_RULES =
 
 const val QUALITY_RULES =
     "OUTPUT RULE: output ONLY the translated text itself. No labels, no 'Language detected', no notes, no explanations, no quotes, no prefixes or suffixes. " +
-    "QUALITY RULES: translate faithfully and completely. Translate 'after Asr' / 'دوای عەسر' / 'after the afternoon prayer' as late afternoon or evening, never as 'after noon' (which is the hottest time). Keep every negation and command exactly " +
+    "QUALITY RULES: translate faithfully and completely. NUMBERS ARE SACRED: copy every number, quantity, time and unit exactly (120 stays 120, 7:30 stays 7:30); never change, round or re-spell a number, and re-check each number against the source before answering. NEVER invent words: for technical terms (filter, motor, pump, pressure, station) use the standard word of the target language, and write place names in the target language's own script and spelling (e.g. Arabic: سرجنار, Turkish: Serçinar, Persian: سرچنار). 'Early morning' = 'صبح زود' / 'sabah erkenden' / 'في الصباح الباكر', not 'tomorrow morning'. Use only letters of the target language's alphabet (no stray letters such as ū or ı in Kurmanji). Singular things stay singular (one filter = 'it', not 'they'). Prefer natural, native phrasing over word-for-word structure. Translate 'after Asr' / 'دوای عەسر' / 'after the afternoon prayer' as late afternoon or evening, never as 'after noon' (which is the hottest time). Keep every negation and command exactly " +
     "(for example 'Do not X' must stay a prohibition, never become a plain statement). " +
     "Never add words, ideas or details that are not in the source (do not invent adjectives such as 'civil'). " +
     "Never invent or garble words: use only real, correct words of the target language. " +
@@ -489,8 +489,8 @@ class Translator(private val apiKey: String) {
     private fun name(code: String): String = when (code) {
         "auto" -> "the auto-detected source language"
         "ckb" -> "Kurdish Sorani (کوردی سۆرانی), written in the Arabic-based Kurdish script"
-        "kmr" -> "Kurdish Badini / Kurmanji as spoken in Duhok, Zakho and Amedi (کوردی بادینی), written in the Arabic-based Kurdish script (NOT Latin letters). Use real Badini words and forms (e.g. گەلەک not زۆر, دبیت/بەلکی not ڕەنگە, گرتی/ڤەگرتی not داخراو, ئەز/تە/ئەم/دێ), and avoid Sorani-only words"
-        "kmrl" -> "Kurdish Kurmanji (Kurmancî) written ONLY in the Latin Hawar alphabet. Use real Kurmanji words and grammar (e.g. 'lê' for 'but', 'heke/eger' for 'if', 'ji ber ku', 'hê/hîn' for 'still', 'di van çend salên dawî de', 'rê/rêyan' for roads, 'sibeh', 'êvar'). Common traps: 'want' = 'bixwaze' (NOT 'bixwîne', which means 'read'); 'often' = 'pir caran'; 'hill/mound' = 'girek' or 'tepe'; 'car' = 'otomobîl' or 'erebe'; 'closed' = 'girtî'; 'afternoon (late, around Asr prayer)' = 'êvar' or 'piştî îkindî', never 'piştî nîvro' (that means after noon); 'exceeds 45' = 'ji 45 derbas dibe'. More traps: 'machine/device' = 'makîne' or 'alav' (write ONLY Latin letters, never Cyrillic or Arabic); 'pressure' = 'zext' (NOT 'pekef'); 'station' = 'stasyon'; 'electricity' = 'elektrîk' or 'kehreb' (NOT 'ceyran'); 'mud and sand' = 'heriyê û qûm'; 'therefore' = 'Ji ber vê yekê'; 'filter' = 'fîltere'; 'water' = 'av'; 'pump' = 'pompe'. Never invent words: if unsure, use the common Kurmanji word or a short descriptive phrase. NEVER output any Arabic-script letter or any English word; use Latin digits and punctuation only"
+        "kmr" -> "Kurdish Badini / Kurmanji as spoken in Duhok, Zakho and Amedi (کوردی بادینی), written in the Arabic-based Kurdish script (NOT Latin letters). Use real Badini words and forms (e.g. گەلەک not زۆر, دبیت not ڕەنگە/بەلکی, گرتی/ڤەگرتی not داخراو, ئەز/تە/ئەم/دێ), and avoid Sorani-only words. The text must be Badini in EVERY sentence, never Sorani. Badini grammar and words: past tense 'گۆت' (NOT گوتی), 'کر' (NOT کردی), 'گەهشتن' (NOT گەیشتن), 'زانین'; present with د- prefix 'دکەت/دچیت/دبیت' (NOT دەکات/دەچێت/دەبێت); 'دڤێت/دڤێم' (NOT دەمەوێت/دەیەوێت); 'ڤە' for 'ەوە' ('ڤەگەڕاندن', 'دەرکەفتن', 'دمینن ڤە' NOT 'دەمێننەوە'); no -ەکە definite suffix: use -ا/-ێ ('فلتەرا مەزن', 'مۆتۆرێ', 'گوندێ'), plural ezafe -ێن ('ئەندازیارێن'); 'ژ' = from/because, 'ژ بەر هندێ' or 'ژ ڤێ چەندێ' for 'بۆیە'; 'کو' for 'کە'; 'دەمێ' for 'کاتێک'; 'پشتی' for 'دوای'; 'بەری' for 'پێش'; 'نیڤرۆ', 'ئێڤار', 'ئەڤڕۆ', 'هەمی' for 'هەموو', 'ئاڤ' for 'ئاو', 'گەلەک جاران' for 'زۆرجار', 'ب لەز' for 'بە پەلە', 'ل' for 'لە', 'د ... دا' for 'لە ... دا', 'هەتا', 'ئەگەر'. Verbs like 'پشکنین' become 'پشکنین/ڤەکۆلان', 'پاک کرن'; use infinitive -ن/-ن forms with 'کرن' (پاقژکرن, گەڕاندن). More Badini: 'ئەگەر هوین نەبان' (NOT ئێوە نەبوونایە); 'دەستپێکر' (NOT دەست بە کار کر); 'ڤەگەڕاندن' (NOT ڤەگەڕێننەوە); 'بەری نیڤرۆ' (NOT بەر لە); 'دبیت' (NOT بەلکی); 'پاقژ' for clean; 'د دەمەکێ دا' for 'لە کاتێکدا'; 'کێم' / 'ل کێماسیێ' for 'کەم'; write 'بوار' with no extra letters. Never use Sorani forms such as گوتی, دەست پێ کرد, گەڕێنانەوە, پێش, هەموو, ئاو, زۆر"
+        "kmrl" -> "Kurdish Kurmanji (Kurmancî) written ONLY in the Latin Hawar alphabet. Use real Kurmanji words and grammar (e.g. 'lê' for 'but', 'heke/eger' for 'if', 'ji ber ku', 'hê/hîn' for 'still', 'di van çend salên dawî de', 'rê/rêyan' for roads, 'sibeh', 'êvar'). Common traps: 'want' = 'bixwaze' (NOT 'bixwîne', which means 'read'); 'often' = 'pir caran'; 'hill/mound' = 'girek' or 'tepe'; 'car' = 'otomobîl' or 'erebe'; 'closed' = 'girtî'; 'afternoon (late, around Asr prayer)' = 'êvar' or 'piştî îkindî', never 'piştî nîvro' (that means after noon); 'exceeds 45' = 'ji 45 derbas dibe'. Kurmanji extras: 'before noon' = 'beriya nîvro'; 'dropped' = 'daketibû'; 'check/inspect' = 'kontrol kirin' or 'lê nihêrîn'; 'would not' = 'nebûya'; 'if you were not' = 'eger hûn nebûna'; numbers: 100='sed', 120='sed û bîst', 130='sed û sî' (never confuse them); 'starts working' = 'dest bi kar dike'. Plain Latin letters only: use û/î/ê/ç/ş, never ū. More traps: 'machine/device' = 'makîne' or 'alav' (write ONLY Latin letters, never Cyrillic or Arabic); 'pressure' = 'zext' (NOT 'pekef'); 'station' = 'stasyon'; 'electricity' = 'elektrîk' or 'kehreb' (NOT 'ceyran'); 'mud and sand' = 'heriyê û qûm'; 'therefore' = 'Ji ber vê yekê'; 'filter' = 'fîltere'; 'water' = 'av'; 'pump' = 'pompe'. Never invent words: if unsure, use the common Kurmanji word or a short descriptive phrase. NEVER output any Arabic-script letter or any English word; use Latin digits and punctuation only"
         "ar" -> "Arabic"; "en" -> "English"; "tr" -> "Turkish"; "fa" -> "Persian"
         "de" -> "German"; "fr" -> "French"; "es" -> "Spanish"; "ru" -> "Russian"
         "zh" -> "Chinese"; "hi" -> "Hindi"; "ur" -> "Urdu"
@@ -545,7 +545,7 @@ class Translator(private val apiKey: String) {
         }
         if (quality) {
             // 1) fast model streams the draft to the screen immediately
-            val strongDraft = tgt == "kmrl" || src == "kmrl"
+            val strongDraft = tgt == "kmrl" || src == "kmrl" || tgt == "kmr"
             val draft = Gemini.stream(key, mk(false), onDelta, emptyList(), strongDraft).trim()
             var res = draft
             // 2) strong model silently proofreads; its result replaces the draft when ready
@@ -589,7 +589,9 @@ class Translator(private val apiKey: String) {
             QUALITY_RULES +
             "Keep the order, headings, paragraphs and lists. For Kurdish use exactly the dialect and script named. " +
             "Output ONLY the translation, with no page labels or comments."
-        return Gemini.stream(key, prompt, onDelta, jpegs.map { "image/jpeg" to it }, quality).trim()
+        val strong = quality || tgt == "kmr" || tgt == "kmrl" || tgt == "ckb"
+        val out = Gemini.stream(key, prompt, onDelta, jpegs.map { "image/jpeg" to it }, strong).trim()
+        return purify(key, out, tgt)
     }
 
     suspend fun translatePdf(
@@ -844,6 +846,8 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     var pendingPdf by mutableStateOf<Uri?>(null)
+    private var pdfCtx: Pair<Uri, List<Int>>? = null
+    private var pdfLabel = ""
     private var lastSendAt = 0L
     var highQuality by mutableStateOf(true)
     private fun kurdish(c: String) = c == "ckb" || c == "kmr" || c == "kmrl"
@@ -860,6 +864,7 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     fun setSource(t: String) {
+        if (t != pdfLabel) pdfCtx = null
         sourceText = t.take(5000)
         error = null
         scheduleAuto()
@@ -869,11 +874,14 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
     fun setTgt(l: Lang) { tgtLang = l; scheduleAuto(0) }
 
     fun clearAll() {
+        pdfCtx = null
         autoJob?.cancel(); job?.cancel(); token++
         sourceText = ""; translatedText = ""; error = null; lastId = null; isLoading = false
     }
 
     private fun scheduleAuto(wait: Long = 450) {
+        val pc = pdfCtx
+        if (pc != null && sourceText == pdfLabel) { translatePdfPages(pc.first, pc.second); return }
         autoJob?.cancel()
         if (sourceText.isBlank()) {
             job?.cancel(); token++; translatedText = ""; isLoading = false; return
@@ -885,6 +893,7 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
     }
 
     fun swap() {
+        pdfCtx = null
         val newTarget = srcLang ?: Langs.auto
         val tmp = sourceText
         sourceText = translatedText
@@ -1116,6 +1125,8 @@ class MainViewModel(app: android.app.Application) : AndroidViewModel(app) {
         val tgt = tgtLang.code
         val sorted = pages.sorted().take(30)
         val label = "📄 PDF  (پەڕە: " + sorted.joinToString("، ") { (it + 1).toString() } + ")"
+        pdfCtx = uri to sorted
+        pdfLabel = label
         job = viewModelScope.launch {
             isLoading = true; error = null; progress = 0f
             sourceText = label; translatedText = ""; lastId = null
